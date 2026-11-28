@@ -1,5 +1,6 @@
 use crate::{
     annotator::{EnvEntry, Kind},
+    reg_util::RegCounter,
     spill::{
         IntfGraph,
         Liveness,
@@ -25,11 +26,14 @@ use std::collections::{HashMap, HashSet};
 /// Finally a `Frame` instruction with the stack slots is inserted right after the head (`IrChunk::Func`) of
 /// the function.
 ///
+/// `regs` is the register counter of the function, the spill code takes its fresh registers from it.
+///
 /// # Panics
 /// If an instruction needs more registers of a class at the same time than `A` has
 /// because then spilling can never succeed.
 pub fn color_and_spill<A: Arch>(
     func_chunk: &mut Vec<IrChunk<EnvEntry, Kind>>,
+    regs: &RegCounter,
 ) -> (IntfGraph, FrameLayout)
 {
     // if "-d" is passed: output the debug graphs
@@ -98,7 +102,7 @@ pub fn color_and_spill<A: Arch>(
         );
 
         // If there are spills: Generate spill code and try again
-        no_spill.extend(insert_spill_code(func_chunk, &spills, &mut layout));
+        no_spill.extend(insert_spill_code(func_chunk, &spills, &mut layout, regs));
         pass += 1;
     }
 }

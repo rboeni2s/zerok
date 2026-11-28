@@ -23,6 +23,7 @@ impl<'a> Program<'a, Option<Annotation>>
                 params,
                 ir_name: symbol.mangled(),
                 rt_data_reg: reg_util::next_global_register(),
+                regs: Default::default(),
             };
 
             if env.put_function(symbol, entry).is_some()
@@ -106,15 +107,15 @@ impl<'a> Function<'a, Option<Annotation>>
     /// The signature has to be in `env` already, if it does not then thats a programmer error
     fn annotate(&mut self, env: &Rc<Env<'a, EnvEntry>>) -> Result<(), (SimpleSpan, String)>
     {
-        // HACK: DO NOT RESET registers: Eigentlich sollte das echt keine probleme machen. tut es aber.. WARUM???
-        // reg_util::reset_register();
-
-        let FunctionEntry { ret, params, .. } = env
+        let FunctionEntry {
+            ret, params, regs, ..
+        } = env
             .get_function(&Symbol::root(self.name))
             .expect("The signature of a function has to be collected before its body is annotated");
 
         // Every function has its own env, so it can only see its own parameters
-        let fn_env = env.function_env(ret);
+        // The ir generation continues with the same counter, see `FunctionEntry::regs`
+        let fn_env = env.function_env(ret, regs);
 
         for (param, kind) in self.params.iter_mut().zip(params)
         {

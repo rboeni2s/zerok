@@ -1,6 +1,7 @@
 use crate::annotator::{EnvEntry, Kind};
-use crate::spill::RegNum;
-use ir::{IrReg, IrTypedReg};
+use crate::reg_util::RegCounter;
+use crate::spill::{RegNum, cfg::CfgRegs};
+use ir::{IrChunk, IrReg, IrTypedReg};
 
 
 /// Extracts the R register number from a value (like `EnvEntry` or `IrTypedReg`)
@@ -39,4 +40,21 @@ pub fn operands<'a, G: GetRegR + 'a>(vals: impl IntoIterator<Item = &'a G>) -> V
     vals.into_iter()
         .filter_map(|item| item.get_r_reg_of())
         .collect()
+}
+
+
+/// A register counter that continues after the highest register of `chunks`.
+///
+/// For ir that was not built by the compiler (e.g. in tests). The compiler itself passes on the
+/// counter of each function (see `FunctionEntry::regs`) and never needs to count again.
+pub fn counter_after(chunks: &[IrChunk<EnvEntry, Kind>]) -> RegCounter
+{
+    let next = chunks
+        .iter()
+        .flat_map(|c| c.cfg_def().into_iter().chain(c.cfg_use()))
+        .map(|reg| reg.0 + 1)
+        .max()
+        .unwrap_or_default();
+
+    RegCounter::starting_at(next)
 }

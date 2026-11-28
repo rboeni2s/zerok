@@ -3,7 +3,6 @@ use crate::{
     ExprAst,
     annotator::{EnvEntry, Kind},
     parser::ops::{Binop, Unaop},
-    reg_util,
 };
 use iic_quote::iic_quote;
 use ir::{IrBuilder, IrOp};
@@ -113,8 +112,8 @@ impl<'a> GenEnv<'_, 'a>
         let loop_label = &self.unique_label();
         let end_label = &self.unique_label();
 
-        let counter = reg_util::next_register();
-        let done = reg_util::next_register();
+        let counter = self.regs.next();
+        let done = self.regs.next();
 
         ir.append(iic_quote! {
             R(reg, kind) = 1;

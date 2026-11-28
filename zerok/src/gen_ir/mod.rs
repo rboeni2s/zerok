@@ -10,18 +10,22 @@ use crate::{
     ProgAst,
     annotator::{Annotation, EnvEntry, FunctionEntry, Kind, resolve_path},
     parser::{Expr, Function, atom::Atom},
-    reg_util::{self, FnReserved, GbReserved},
+    reg_util::{FnReserved, GbReserved, RegCounter},
     spill::{arch::target::SysV64, color_and_spill, split_functions},
     symbol::Symbol,
 };
 use iic_quote::iic_quote;
 use ir::{IrBuilder, IrChunk, IrReg, IrTypedReg};
+use std::collections::HashMap;
 
 
 pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<IrChunk<EnvEntry, Kind>>
 {
     let mut ir = IrBuilder::<EnvEntry, Kind>::default();
     let mut prelude = IrBuilder::<EnvEntry, Kind>::default();
+
+    // The register counter of every function by its ir name, the register allocation continues them
+    let mut counters = HashMap::new();
 
 
     for func in &prog.functions
@@ -33,12 +37,15 @@ pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<IrChunk<EnvEntr
         let Some(FunctionEntry {
             rt_data_reg,
             ir_name,
+            regs,
             ..
         }) = env.get_function(&symbol)
         else
         {
             unreachable!("The annotator has put every function into the env")
         };
+
+        counters.insert(ir_name.clone(), regs.clone());
 
         // runtime data of the function: [address, flags, captures]
         let rt_data = Kind::Intern.referenced();
@@ -52,10 +59,17 @@ pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<IrChunk<EnvEntr
             G(rt_data_reg, rt_data)<2> = 0;
         });
 
-        GenEnv { env, func, symbol }.generate_func(&mut ir);
+        GenEnv {
+            env,
+            func,
+            symbol,
+            regs,
+        }
+        .generate_func(&mut ir);
     }
 
     generate_entry_point(env, &mut ir, prelude);
+    counters.insert(ENTRY_POINT.to_string(), RegCounter::default());
 
     let raw_ir = ir.build();
     let mut spilled_ir = Vec::with_capacity(raw_ir.len());
@@ -63,8 +77,14 @@ pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<IrChunk<EnvEntr
     // Register coloring and spilling for each function
     for mut func in split_functions(raw_ir)
     {
+        let regs = match &func[0]
+        {
+            IrChunk::Func { name, .. } => &counters[name],
+            _ => unreachable!("Every function of the ir starts with its `Func`"),
+        };
+
         //TODO: Architecture selection via cli
-        let (_graph, _layout) = color_and_spill::<SysV64>(&mut func);
+        let (_graph, _layout) = color_and_spill::<SysV64>(&mut func, regs);
         spilled_ir.extend(func);
     }
 
@@ -79,7 +99,14 @@ struct GenEnv<'g, 'a>
 
     /// The fully qualified name of `func`
     symbol: Symbol<'a>,
+
+    /// The R registers of `func`, continues the counter of the annotator
+    regs: RegCounter,
 }
+
+
+/// The name of the entry point of the ice machine
+const ENTRY_POINT: &str = "main";
 
 
 /// The ice machine starts at `main`, but the main function of zk is named `zk_main` in the ir.
@@ -98,7 +125,7 @@ fn generate_entry_point(
 
     let result = FnReserved::Return.into();
 
-    ir.func("main", &[])
+    ir.func(ENTRY_POINT, &[])
         .append(prelude.build())
         .call(ir_name, &[], result, ret)
         .ret(EnvEntry::Register(result));
@@ -258,7 +285,7 @@ impl<'a> GenEnv<'_, 'a>
                 // If its not extern, try and call it with rt_data
                 else
                 {
-                    let fn_addr = reg_util::next_register();
+                    let fn_addr = self.regs.next();
                     let fn_name = format!("R{fn_addr}");
 
                     ir.append(iic_quote! {

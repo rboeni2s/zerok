@@ -8,6 +8,7 @@
 
 use crate::{
     annotator::{EnvEntry, Kind},
+    reg_util::RegCounter,
     spill::{NodeId, RegNum, cfg::CfgRegs},
 };
 use ir::{IrChunk, IrReg, IrTypedReg, Slot};
@@ -79,12 +80,14 @@ impl FrameLayout
 
 
 /// Rewrites `chunks` so that every register in `spills` lives in its own stack slot of `layout`.
+/// The fresh registers of the spill code are taken from `regs`, the counter of the function.
 ///
 /// Returns the fresh registers of the spill code. THEY SHOULD NOT BE SPILLED AGAIN!!
 pub fn insert_spill_code(
     chunks: &mut Vec<IrChunk<EnvEntry, Kind>>,
     spills: &[NodeId],
     layout: &mut FrameLayout,
+    regs: &RegCounter,
 ) -> HashSet<RegNum>
 {
     // Cache the kind (type) of each virtual register, because this information is needed later...
@@ -119,27 +122,8 @@ pub fn insert_spill_code(
         })
         .collect();
 
-    // Wild calculations to determine the next free virtual register number
-    //
-    //TODO: Rework how free register numbers are assigned:
-    //      Weil es ist schon seit der main fn prelude eigentlich kaputt (!) und braucht einen hack
-    //      um zu funktionieren! Deshalb muss hier überhaupt auch erst nochmal durchgezählt werden...
-    let mut next_reg = chunks
-        .iter()
-        .flat_map(|c| c.cfg_def().into_iter().chain(c.cfg_use()))
-        .map(|reg| reg.0 + 1)
-        .max()
-        .expect("Es kann nicht sein, dass diese funktion nichtmal eine return instruction hat");
-
-    // Returns a new and unused register starting from using `next_reg`
-    // NOTE: Das sollte eigentlich zusammen mit der Lösung vom TODO oben in die reg utils wandern??
-    //       Vlt einfach die register die nach dem eigentlichen codegen zusätzlich gebraucht werden einfach
-    //       neu und fortlaufend durchnummerieren aber dann mit einem eigenen präfix vor der nummer???
-    let mut fresh = || {
-        let reg = RegNum(next_reg);
-        next_reg += 1;
-        reg
-    };
+    // Fresh registers continue the counter of the function, so they never collide with its registers
+    let fresh = || RegNum(regs.next());
 
     let mut temps = HashSet::new(); // temporary registers: DO NOT SPILL AGAIN
 

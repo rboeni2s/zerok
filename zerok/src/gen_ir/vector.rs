@@ -2,7 +2,6 @@ use super::{GenEnv, kind_of};
 use crate::{
     ExprAst,
     annotator::{EnvEntry, Kind},
-    reg_util::next_register,
 };
 use iic_quote::iic_quote;
 use ir::{IrBuilder, ToIrVal};
@@ -24,8 +23,8 @@ impl<'a> GenEnv<'_, 'a>
         let (result_reg, result_kind) = (self.register_of(expr), kind_of(expr));
         let loop_start = &self.unique_label();
         let loop_end = &self.unique_label();
-        let index = next_register();
-        let condition = next_register();
+        let index = self.regs.next();
+        let condition = self.regs.next();
 
 
         ir.append(iic_quote! {

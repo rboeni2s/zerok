@@ -6,7 +6,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use crate::{
     annotator::{Annotation, Kind},
     parser::atom::Atom,
-    reg_util::GbReserved,
+    reg_util::{GbReserved, RegCounter},
     symbol::Symbol,
 };
 
@@ -74,6 +74,9 @@ pub struct FunctionEntry
 
     /// The name of the function in the ir, e.g. `zk_add` or `ice_print` for builtins
     pub ir_name: String,
+
+    /// The R registers of this function (unused for builtins)
+    pub regs: RegCounter,
 }
 
 
@@ -84,6 +87,9 @@ pub struct Env<'a, T>
     functions: Rc<RefCell<HashMap<Symbol<'a>, FunctionEntry>>>,
     loops: Rc<RefCell<Vec<(String, String)>>>, // (Name, Label)
     store: Rc<Store<T>>,
+
+    /// The R registers of the function this environment belongs to
+    regs: RegCounter,
 
     /// The return type of the function this environment belongs to, `None` outside of functions
     ret: Option<Kind>,
@@ -99,6 +105,7 @@ impl<'a, T> Default for Env<'a, T>
             functions: Rc::new(RefCell::new(builtins().collect())),
             store: Default::default(),
             parent: None,
+            regs: Default::default(),
             ret: None,
             loops: Default::default(),
         }
@@ -131,6 +138,7 @@ fn builtins<'a>() -> impl Iterator<Item = (Symbol<'a>, FunctionEntry)>
                 params,
                 ir_name: format!("ice_{name}"),
                 rt_data_reg: GbReserved::Extern as usize,
+                regs: RegCounter::default(),
             },
         )
     })
@@ -184,22 +192,31 @@ impl<'a, T> Env<'a, T>
             bindings: Default::default(),
             store: self.store.clone(),
             functions: self.functions.clone(),
+            regs: self.regs.clone(),
             ret: self.ret,
             loops: self.loops.clone(),
         })
     }
 
     /// Creates the child environment for the body of a function, which returns `ret`
-    pub fn function_env(self: &Rc<Self>, ret: Kind) -> Rc<Self>
+    /// and takes its registers from `regs`
+    pub fn function_env(self: &Rc<Self>, ret: Kind, regs: RegCounter) -> Rc<Self>
     {
         Rc::new(Self {
             parent: Some(self.clone()),
             bindings: Default::default(),
             store: self.store.clone(),
             functions: self.functions.clone(),
+            regs,
             ret: Some(ret),
             loops: self.loops.clone(),
         })
+    }
+
+    /// The R registers of the function this environment belongs to
+    pub fn regs(&self) -> &RegCounter
+    {
+        &self.regs
     }
 
     /// The return type of the function this environment belongs to, `None` outside of functions

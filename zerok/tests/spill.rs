@@ -869,6 +869,7 @@ fn precolor_call_literal_args()
 // ---------------------------------------------------------------------------------------------
 
 use ir::Slot;
+use zerok::spill::reg_helper::counter_after;
 use zerok::spill::spill_code::insert_spill_code;
 use zerok::spill::{FrameLayout, check_allocatable, color_and_spill};
 
@@ -915,7 +916,13 @@ fn spill_code_load_before_store_after()
     ];
 
     let mut layout = FrameLayout::default();
-    let temps = insert_spill_code(&mut chunks, &[NodeId::Virt(RegNum(256))], &mut layout);
+    let regs = counter_after(&chunks);
+    let temps = insert_spill_code(
+        &mut chunks,
+        &[NodeId::Virt(RegNum(256))],
+        &mut layout,
+        &regs,
+    );
 
     let expected = vec![
         // Der parameter wird durch ein frisches register ersetzt und sofort gespeichert
@@ -967,7 +974,13 @@ fn spill_code_pointer_slot()
     ];
 
     let mut layout = FrameLayout::default();
-    insert_spill_code(&mut chunks, &[NodeId::Virt(RegNum(256))], &mut layout);
+    let regs = counter_after(&chunks);
+    insert_spill_code(
+        &mut chunks,
+        &[NodeId::Virt(RegNum(256))],
+        &mut layout,
+        &regs,
+    );
 
     assert_eq!(
         chunks[2],
@@ -1027,7 +1040,8 @@ fn pressure_chunks(values: usize) -> Vec<IrChunk<EnvEntry, Kind>>
 fn color_and_spill_resolves_pressure()
 {
     let mut chunks = pressure_chunks(16);
-    let (graph, layout) = color_and_spill::<SysV64>(&mut chunks);
+    let regs = counter_after(&chunks);
+    let (graph, layout) = color_and_spill::<SysV64>(&mut chunks, &regs);
 
     // Mehr als 13 gpr werte gleichzeitig: es muss ausgelagert worden sein...
     assert!(layout.val_slots > 0);
@@ -1085,7 +1099,8 @@ fn check_allocatable_bound()
 fn color_and_spill_inserts_empty_frame()
 {
     let mut chunks = pressure_chunks(3);
-    let (_, layout) = color_and_spill::<SysV64>(&mut chunks);
+    let regs = counter_after(&chunks);
+    let (_, layout) = color_and_spill::<SysV64>(&mut chunks, &regs);
 
     assert_eq!(layout, FrameLayout::default());
     assert_eq!(

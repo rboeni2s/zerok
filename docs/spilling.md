@@ -217,7 +217,9 @@ Es gelten die drei Regeln aus der Vorlesung (Folie 3), angewendet auf jedes gesp
 | in der Instruktion | `v` durch `t` ersetzen |
 | nach der Instruktion | für jeden geschriebenen Spill `v`: frisches `t'`, `SpillStore s, t'` |
 
-- Frische Register haben die Nummer `max + 1`. Die Registernummern beginnen in jeder Funktion neu.
+- Frische Register kommen aus dem Register-Zähler der Funktion (`reg_util::RegCounter`), den
+  Annotator, IR-Generierung und `color_and_spill` gemeinsam benutzen. Die Registernummern beginnen
+  in jeder Funktion neu.
 - Ein Register, das in derselben Instruktion mehrfach gelesen wird (`x * x`), wird nur einmal
   geladen.
 - **Parameter:** `Func` *schreibt* seine Parameter (Folie 12). Der Parameter wird in `Func` durch
