@@ -6,7 +6,9 @@ pub mod reg_helper;
 
 
 mod solver;
-pub use solver::color_and_spill;
+pub mod spill_code;
+pub use solver::{check_allocatable, color_and_spill};
+pub use spill_code::FrameLayout;
 
 
 // Newtypes um usize hier, damit nicht für color, register nummern und instruction indexe überall usize

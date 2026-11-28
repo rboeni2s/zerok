@@ -64,7 +64,7 @@ pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<IrChunk<EnvEntr
     for mut func in split_functions(raw_ir)
     {
         //TODO: Architecture selection via cli
-        let _graph = color_and_spill::<SysV64>(&mut func);
+        let (_graph, _layout) = color_and_spill::<SysV64>(&mut func);
         spilled_ir.extend(func);
     }
 

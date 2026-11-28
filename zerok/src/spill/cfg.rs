@@ -51,9 +51,14 @@ impl CfgRegs for IrChunk<EnvEntry, Kind>
             }
 
             IrChunk::MemRead { base, offset, .. } => operands([base, offset]),
+            IrChunk::SpillStore { value, .. } => operands([value]),
 
             // nix lesen:
-            IrChunk::Func { .. } | IrChunk::Label { .. } | IrChunk::Jump { .. } => Vec::new(),
+            IrChunk::Func { .. }
+            | IrChunk::Label { .. }
+            | IrChunk::Jump { .. }
+            | IrChunk::SpillLoad { .. }
+            | IrChunk::Frame { .. } => Vec::new(),
         }
     }
 
@@ -79,13 +84,16 @@ impl CfgRegs for IrChunk<EnvEntry, Kind>
             | IrChunk::Bind { reg, .. }
             | IrChunk::Call { reg, .. }
             | IrChunk::MemAlloc { reg, .. }
-            | IrChunk::MemRead { reg, .. } => std::slice::from_ref(reg),
+            | IrChunk::MemRead { reg, .. }
+            | IrChunk::SpillLoad { reg, .. } => std::slice::from_ref(reg),
 
             IrChunk::Ret { .. }
             | IrChunk::Label { .. }
             | IrChunk::Jump { .. }
             | IrChunk::CondJump { .. }
-            | IrChunk::MemWrite { .. } => &[],
+            | IrChunk::MemWrite { .. }
+            | IrChunk::SpillStore { .. }
+            | IrChunk::Frame { .. } => &[],
         };
 
         regs.iter()

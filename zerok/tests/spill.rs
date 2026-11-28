@@ -862,3 +862,244 @@ fn precolor_call_literal_args()
         BTreeSet::from([xmm(SysV64Xmm::Xmm0)])
     );
 }
+
+
+// ---------------------------------------------------------------------------------------------
+// Spilling
+// ---------------------------------------------------------------------------------------------
+
+use ir::Slot;
+use zerok::spill::spill_code::insert_spill_code;
+use zerok::spill::{FrameLayout, check_allocatable, color_and_spill};
+
+
+/// Pointer- und wert-slots werden getrennt gezählt, pointer liegen direkt unter dem header
+#[test]
+fn frame_layout_separates_pointers()
+{
+    let mut layout = FrameLayout::default();
+
+    let v0 = layout.alloc(Kind::I64);
+    let p0 = layout.alloc(Kind::I64.referenced());
+    let v1 = layout.alloc(Kind::F64);
+    let p1 = layout.alloc(Kind::Char.referenced());
+
+    assert_eq!([v0, v1], [Slot::Val(0), Slot::Val(1)]);
+    assert_eq!([p0, p1], [Slot::Ptr(0), Slot::Ptr(1)]);
+
+    // [rbp-8] header, dann pointer, dann werte
+    assert_eq!(layout.offset(p0), -16);
+    assert_eq!(layout.offset(p1), -24);
+    assert_eq!(layout.offset(v0), -32);
+    assert_eq!(layout.offset(v1), -40);
+    assert_eq!(layout.size(), 8 * 5);
+}
+
+
+/// f(R256): R257 = R256 * R256; ret R257 -- mit R256 ausgelagert
+#[test]
+fn spill_code_load_before_store_after()
+{
+    let mut chunks = vec![
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![tr(256)],
+        },
+        IrChunk::Bin {
+            op: IrOp::Mul,
+            lhs: r(256),
+            rhs: r(256),
+            reg: tr(257),
+        },
+        IrChunk::Ret { val: r(257) },
+    ];
+
+    let mut layout = FrameLayout::default();
+    let temps = insert_spill_code(&mut chunks, &[NodeId::Virt(RegNum(256))], &mut layout);
+
+    let expected = vec![
+        // Der parameter wird durch ein frisches register ersetzt und sofort gespeichert
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![tr(258)],
+        },
+        IrChunk::SpillStore {
+            value: r(258),
+            slot: Slot::Val(0),
+        },
+        // `x * x` lädt nur einmal
+        IrChunk::SpillLoad {
+            reg: tr(259),
+            slot: Slot::Val(0),
+        },
+        IrChunk::Bin {
+            op: IrOp::Mul,
+            lhs: r(259),
+            rhs: r(259),
+            reg: tr(257),
+        },
+        IrChunk::Ret { val: r(257) },
+    ];
+
+    assert_eq!(chunks, expected);
+    assert_eq!(temps, [RegNum(258), RegNum(259)].into_iter().collect());
+    assert_eq!(
+        layout,
+        FrameLayout {
+            ptr_slots: 0,
+            val_slots: 1,
+        }
+    );
+}
+
+
+/// Ein ausgelagerter pointer landet in einem pointer slot
+#[test]
+fn spill_code_pointer_slot()
+{
+    let ptr = Kind::I32.referenced();
+    let mut chunks = vec![
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![trk(256, ptr)],
+        },
+        IrChunk::Ret { val: r(256) },
+    ];
+
+    let mut layout = FrameLayout::default();
+    insert_spill_code(&mut chunks, &[NodeId::Virt(RegNum(256))], &mut layout);
+
+    assert_eq!(
+        chunks[2],
+        IrChunk::SpillLoad {
+            reg: trk(258, ptr),
+            slot: Slot::Ptr(0)
+        }
+    );
+    assert_eq!(
+        layout,
+        FrameLayout {
+            ptr_slots: 1,
+            val_slots: 0,
+        }
+    );
+}
+
+
+/// f(R256): `values` produkte von R256, erst danach aufsummiert -- alle leben gleichzeitig
+fn pressure_chunks(values: usize) -> Vec<IrChunk<EnvEntry, Kind>>
+{
+    let mut chunks = vec![IrChunk::Func {
+        name: "f".into(),
+        args: vec![tr(256)],
+    }];
+
+    for n in 0..values
+    {
+        chunks.push(IrChunk::Bin {
+            op: IrOp::Mul,
+            lhs: r(256),
+            rhs: EnvEntry::Atom(Atom::Int(n as u64 + 2)),
+            reg: tr(257 + n),
+        });
+    }
+
+    // Erst jetzt alles aufsummieren, damit alle werte bis hier leben
+    let mut acc = 257;
+    for n in 1..values
+    {
+        let next = 257 + values + n;
+        chunks.push(IrChunk::Bin {
+            op: IrOp::Add,
+            lhs: r(acc),
+            rhs: r(257 + n),
+            reg: tr(next),
+        });
+        acc = next;
+    }
+
+    chunks.push(IrChunk::Ret { val: r(acc) });
+    chunks
+}
+
+
+#[test]
+fn color_and_spill_resolves_pressure()
+{
+    let mut chunks = pressure_chunks(16);
+    let (graph, layout) = color_and_spill::<SysV64>(&mut chunks);
+
+    // Mehr als 13 gpr werte gleichzeitig: es muss ausgelagert worden sein...
+    assert!(layout.val_slots > 0);
+    assert_eq!(layout.ptr_slots, 0);
+
+    // Der frame steht direkt hinter dem `Func` und beschreibt alle slots
+    assert_eq!(
+        chunks[1],
+        IrChunk::Frame {
+            ptr_slots: 0,
+            val_slots: layout.val_slots,
+        }
+    );
+
+    // ...und am ende hat jedes register eine farbe
+    for node in graph.variants::<GprNode>()
+    {
+        assert!(
+            matches!(
+                node.color(),
+                NodeColor::Colored(_) | NodeColor::Precolored(_)
+            ),
+            "{:?} is {:?}",
+            node.id(),
+            node.color()
+        );
+    }
+}
+
+
+#[test]
+fn check_allocatable_bound()
+{
+    // Ein call der 16 floats gleichzeitig liest, SysV hat nur 15 vergebbare xmm register
+    let call = |n: usize| {
+        let mut chunks = vec![IrChunk::Func {
+            name: "f".into(),
+            args: (0..n).map(|i| trk(256 + i, Kind::F64)).collect(),
+        }];
+        chunks.push(IrChunk::Call {
+            name: "g".into(),
+            args: (0..n).map(|i| r(256 + i)).collect(),
+            reg: tr(1000),
+        });
+        chunks
+    };
+
+    assert!(check_allocatable::<SysV64>(&call(15)).is_ok());
+    assert!(check_allocatable::<SysV64>(&call(16)).is_err());
+}
+
+
+/// Auch ohne spills bekommt jede funktion einen (leeren) frame, der gc erwartet den header immer
+#[test]
+fn color_and_spill_inserts_empty_frame()
+{
+    let mut chunks = pressure_chunks(3);
+    let (_, layout) = color_and_spill::<SysV64>(&mut chunks);
+
+    assert_eq!(layout, FrameLayout::default());
+    assert_eq!(
+        chunks[1],
+        IrChunk::Frame {
+            ptr_slots: 0,
+            val_slots: 0,
+        }
+    );
+    assert_eq!(
+        chunks
+            .iter()
+            .filter(|c| matches!(c, IrChunk::Frame { .. }))
+            .count(),
+        1
+    );
+}

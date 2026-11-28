@@ -114,6 +114,12 @@ impl Kind
         }
     }
 
+    /// Values of this kind are addresses into the gc heap (vectors, strings, references).
+    pub fn is_heap_ref(self) -> bool
+    {
+        matches!(self, Kind::Ref(_))
+    }
+
     pub fn is_int(self) -> bool
     {
         matches!(self, Kind::U32 | Kind::U64 | Kind::I32 | Kind::I64)

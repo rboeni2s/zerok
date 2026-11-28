@@ -1,4 +1,4 @@
-use super::{IrChunk, IrOp, IrReg, IrTypedReg};
+use super::{IrChunk, IrOp, IrReg, IrTypedReg, Slot};
 
 
 pub trait ToIIC
@@ -134,6 +134,56 @@ where
                     offset.to_iic()
                 )
             }
+
+            IrChunk::SpillStore { value, slot } =>
+            {
+                format!("    {} = {}", slot.to_iic(), value.to_iic())
+            }
+
+            IrChunk::SpillLoad { reg, slot } =>
+            {
+                format!("    {} = {}", reg.to_iic(), slot.to_iic())
+            }
+
+            // Simulate a stackframe using two arrays
+            IrChunk::Frame {
+                ptr_slots,
+                val_slots,
+            } =>
+            {
+                [(Slot::Val(0), *val_slots), (Slot::Ptr(0), *ptr_slots)]
+                    .into_iter()
+                    .filter(|&(_, count)| count > 0)
+                    .map(|(slot, count)| format!("{}: im_spill_stub = mk[] {count}", slot.area()))
+                    .intersperse("\n".to_string())
+                    .collect()
+            }
+        }
+    }
+}
+
+
+impl ToIIC for Slot
+{
+    fn to_iic(&self) -> String
+    {
+        match self
+        {
+            Slot::Ptr(n) | Slot::Val(n) => format!("{}[{n}]", self.area()),
+        }
+    }
+}
+
+
+impl Slot
+{
+    /// The name of the array holding the slots of this kind in the iic
+    fn area(&self) -> &'static str
+    {
+        match self
+        {
+            Slot::Ptr(_) => "RSPTR",
+            Slot::Val(_) => "RSVAL",
         }
     }
 }

@@ -147,4 +147,35 @@ pub enum IrChunk<T, K>
         base: T,
         offset: T,
     },
+
+    /// Writes `value` into the stack slot `slot` of the current function (for the spill code)
+    SpillStore
+    {
+        value: T, slot: Slot
+    },
+
+    /// Reads the stack slot `slot` of the current function into `reg` (for the spill code)
+    SpillLoad
+    {
+        reg: IrTypedReg<K>, slot: Slot
+    },
+
+    /// The spill slots of the current function, inserted right after its `Func` by the register
+    /// allocation. In machine code it becomes the prologue (header, zeroed pointer slots, reserved stack)
+    Frame
+    {
+        ptr_slots: usize, val_slots: usize
+    },
+}
+
+
+/// A stack slot of a function for spilled registers.
+///
+/// Pointer slots hold addresses into the gc heap and will be scanned by the gc,
+/// value slots hold everything else.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
+pub enum Slot
+{
+    Ptr(usize),
+    Val(usize),
 }
