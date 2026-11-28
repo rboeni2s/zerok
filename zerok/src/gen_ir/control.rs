@@ -1,7 +1,7 @@
 use super::{
     GenEnv,
     kind_of,
-    labels::{LoopPart, loop_label},
+    labels::LoopPart,
 };
 use crate::{
     ExprAst,
@@ -134,9 +134,9 @@ impl<'a> GenEnv<'_, 'a>
         // use the loops label instead of `unique_label()` for all of these,
         // even thought it is actually just needed for return and continue. This way all
         // the loops labels have a consistent naming scheme. (But ofc this does not matter for the start label...)
-        let start_label = &loop_label(label, LoopPart::Start);
-        let continue_label = &loop_label(label, LoopPart::Continue);
-        let done_label = &loop_label(label, LoopPart::Done);
+        let start_label = &self.loop_label(label, LoopPart::Start);
+        let continue_label = &self.loop_label(label, LoopPart::Continue);
+        let done_label = &self.loop_label(label, LoopPart::Done);
 
         if let Some(head) = head
         {
@@ -162,7 +162,7 @@ impl<'a> GenEnv<'_, 'a>
             unreachable!("This break must have a break effect or the typechecker broke")
         };
 
-        ir.jump(loop_label(label, LoopPart::Done));
+        ir.jump(self.loop_label(label, LoopPart::Done));
     }
 
 
@@ -175,7 +175,7 @@ impl<'a> GenEnv<'_, 'a>
             unreachable!("This continue must have a continue effect or the typechecker broke")
         };
 
-        ir.jump(loop_label(label, LoopPart::Continue));
+        ir.jump(self.loop_label(label, LoopPart::Continue));
     }
 }
 

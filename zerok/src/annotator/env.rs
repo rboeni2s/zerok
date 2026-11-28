@@ -250,12 +250,16 @@ impl<'a, T> Env<'a, T>
         }
     }
 
-    /// Enters a loop and returns its label
+    /// Enters a loop and returns its label.
+    ///
+    /// The label is only unique inside of the function, it is numbered with the register counter of
+    /// the function (the numbers do not need to be contiguous). The ir generation prefixes it with
+    /// the function, see `gen_ir::labels`
     pub fn enter_loop(&self, name: String) -> String
     {
         self.loops
             .borrow_mut()
-            .push_mut((name, format!("loop_{}", uuid::Uuid::new_v4().simple())))
+            .push_mut((name, format!("loop{}", self.regs.next())))
             .1
             .to_string()
     }
