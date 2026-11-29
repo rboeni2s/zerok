@@ -1049,7 +1049,7 @@ fn convention_swapped_args()
     ];
 
     let regs = counter_after(&chunks);
-    let (graph, _) = color_and_spill::<SysV64>(&mut chunks, &regs);
+    let (graph, _) = color_and_spill::<SysV64>(&mut chunks, &regs, &Config::default());
     assert_valid_coloring::<GprNode>(&graph);
 
     let color = |entry: &EnvEntry| {
@@ -1100,6 +1100,7 @@ fn convention_swapped_args()
 
 use ir::Slot;
 use zerok::spill::spill_code::insert_spill_code;
+use zerok::config::Config;
 use zerok::spill::{FrameLayout, check_allocatable, color_and_spill};
 
 
@@ -1270,7 +1271,7 @@ fn color_and_spill_resolves_pressure()
 {
     let mut chunks = pressure_chunks(16);
     let regs = counter_after(&chunks);
-    let (graph, layout) = color_and_spill::<SysV64>(&mut chunks, &regs);
+    let (graph, layout) = color_and_spill::<SysV64>(&mut chunks, &regs, &Config::default());
 
     // Mehr als 13 gpr werte gleichzeitig: es muss ausgelagert worden sein...
     assert!(layout.val_slots > 0);
@@ -1329,7 +1330,7 @@ fn color_and_spill_inserts_empty_frame()
 {
     let mut chunks = pressure_chunks(3);
     let regs = counter_after(&chunks);
-    let (_, layout) = color_and_spill::<SysV64>(&mut chunks, &regs);
+    let (_, layout) = color_and_spill::<SysV64>(&mut chunks, &regs, &Config::default());
 
     assert_eq!(layout, FrameLayout::default());
     assert_eq!(
@@ -1376,7 +1377,7 @@ fn indirect_call_target_is_live()
     ];
 
     let regs = counter_after(&chunks);
-    let (graph, _) = color_and_spill::<SysV64>(&mut chunks, &regs);
+    let (graph, _) = color_and_spill::<SysV64>(&mut chunks, &regs, &Config::default());
     assert_valid_coloring::<GprNode>(&graph);
 
     // Das argument liegt beim call in rdi, das ziel also woanders

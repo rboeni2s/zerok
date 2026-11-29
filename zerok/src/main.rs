@@ -1,9 +1,10 @@
 use anyhow::{Context, Result};
 use chumsky::error::Rich;
-use ir::ToIIC;
 use std::{process::ExitCode, rc::Rc};
 use zerok::{
     annotator::{self, Annotation, EnvEntry},
+    backend,
+    config::Config,
     diagnostic,
     gen_ir::generate_ir,
     parser,
@@ -49,8 +50,14 @@ fn run() -> Result<()>
         return Err(anyhow::anyhow!("Type Error"));
     }
 
-    let ir = generate_ir(&program, &env);
-    println!("{}", ir.to_iic());
+    // TODO: Fill the config from the command line.
+    let config = Config {
+        debug_graphs: std::env::args().any(|arg| arg == "-d"),
+        ..Default::default()
+    };
+
+    let funcs = generate_ir(&program, &env);
+    println!("{}", backend::compile(funcs, &config)?);
 
     Ok(())
 }

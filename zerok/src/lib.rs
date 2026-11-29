@@ -2,6 +2,8 @@
 
 
 pub mod annotator;
+pub mod backend;
+pub mod config;
 pub mod diagnostic;
 pub mod gen_ir;
 pub mod parser;

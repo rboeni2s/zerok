@@ -11,7 +11,7 @@ use crate::{
     annotator::{Annotation, EnvEntry, FunctionEntry, Kind, resolve_path},
     parser::{Expr, Function, atom::Atom},
     reg_util::{FnReserved, GbReserved, RegCounter},
-    spill::{arch::target::SysV64, color_and_spill, split_functions},
+    spill::split_functions,
     symbol::Symbol,
 };
 use iic_quote::iic_quote;
@@ -19,12 +19,22 @@ use ir::{IrBuilder, IrChunk, IrReg, IrTypedReg};
 use std::collections::HashMap;
 
 
-pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<IrChunk<EnvEntry, Kind>>
+/// The ir of a single function, starting with its `Func` instruction
+#[derive(Debug, Clone)]
+pub struct FuncIr
+{
+    pub chunks: Vec<IrChunk<EnvEntry, Kind>>,
+    pub regs: RegCounter,
+}
+
+
+/// Generates the ir of every function of `prog`, including the entry point
+pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<FuncIr>
 {
     let mut ir = IrBuilder::<EnvEntry, Kind>::default();
     let mut prelude = IrBuilder::<EnvEntry, Kind>::default();
 
-    // The register counter of every function by its ir name, the register allocation continues them
+    // The register counter of every function by its ir name, later passes continue them
     let mut counters = HashMap::new();
 
 
@@ -71,24 +81,17 @@ pub fn generate_ir<'a>(prog: &ProgAst<'a>, env: &Env<'a>) -> Vec<IrChunk<EnvEntr
     generate_entry_point(env, &mut ir, prelude);
     counters.insert(ENTRY_POINT.to_string(), RegCounter::default());
 
-    let raw_ir = ir.build();
-    let mut spilled_ir = Vec::with_capacity(raw_ir.len());
+    split_functions(ir.build())
+        .map(|chunks| {
+            let regs = match &chunks[0]
+            {
+                IrChunk::Func { name, .. } => counters[name].clone(),
+                _ => unreachable!("Every function of the ir starts with its `Func`"),
+            };
 
-    // Register coloring and spilling for each function
-    for mut func in split_functions(raw_ir)
-    {
-        let regs = match &func[0]
-        {
-            IrChunk::Func { name, .. } => &counters[name],
-            _ => unreachable!("Every function of the ir starts with its `Func`"),
-        };
-
-        //TODO: Architecture selection via cli
-        let (_graph, _layout) = color_and_spill::<SysV64>(&mut func, regs);
-        spilled_ir.extend(func);
-    }
-
-    spilled_ir
+            FuncIr { chunks, regs }
+        })
+        .collect()
 }
 
 
@@ -109,8 +112,6 @@ struct GenEnv<'g, 'a>
 const ENTRY_POINT: &str = "main";
 
 
-/// The ice machine starts at `main`, but the main function of zk is named `zk_main` in the ir.
-/// So the entry point `main` just calls it and returns its value
 fn generate_entry_point(
     env: &Env<'_>,
     ir: &mut IrBuilder<EnvEntry, Kind>,

@@ -1,5 +1,6 @@
 use crate::{
     annotator::{EnvEntry, Kind},
+    config::Config,
     reg_util::RegCounter,
     spill::{
         IntfGraph,
@@ -29,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 /// the function.
 ///
 /// `regs` is the register counter of the function, the spill code takes its fresh registers from it.
+/// With `config.debug_graphs` the graph of every round is saved.
 ///
 /// # Panics
 /// If an instruction needs more registers of a class at the same time than `A` has
@@ -36,12 +38,11 @@ use std::collections::{HashMap, HashSet};
 pub fn color_and_spill<A: Arch>(
     func_chunk: &mut Vec<IrChunk<EnvEntry, Kind>>,
     regs: &RegCounter,
+    config: &Config,
 ) -> (IntfGraph, FrameLayout)
 {
-    // if "-d" is passed: output the debug graphs
-    let should_debug = std::env::args().any(|v| v == "-d");
     let dbg_graph = |prefix: &str, chunks: &[IrChunk<EnvEntry, Kind>], graph: &IntfGraph| {
-        if should_debug
+        if config.debug_graphs
         {
             debug::save_graph_as_dot::<A>(
                 format!("{prefix}_{}", debug::get_fn_name_or(chunks, "UNKNOWN")),
