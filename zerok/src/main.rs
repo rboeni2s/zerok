@@ -8,6 +8,7 @@ use zerok::{
     diagnostic,
     gen_ir::generate_ir,
     parser,
+    spill::arch::target::Target,
 };
 
 
@@ -53,7 +54,7 @@ fn run() -> Result<()>
     // TODO: Fill the config from the command line.
     let config = Config {
         debug_graphs: std::env::args().any(|arg| arg == "-d"),
-        ..Default::default()
+        backend: zerok::config::Backend::Nasm(Target::SysV64),
     };
 
     let funcs = generate_ir(&program, &env);

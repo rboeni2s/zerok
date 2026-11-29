@@ -214,6 +214,10 @@ pub enum MemBase
 
     /// `[rel label + ...]`, relative to `rip`
     Rel(String),
+
+    /// `[rel label wrt ..got]`: the entry of `label` in the global offset table, it holds the
+    /// address of an extern symbol (position independent code)
+    Got(String),
 }
 
 
@@ -270,6 +274,15 @@ impl Mem
         }
     }
 
+    /// `[rel label wrt ..got]`, the address of the extern symbol `label` is read from there
+    pub fn got(label: impl Into<String>) -> Self
+    {
+        Self {
+            base: MemBase::Got(label.into()),
+            ..Self::rel("")
+        }
+    }
+
     /// The global register `G{reg}`: `[rel zkg_{reg}]`
     pub fn global(reg: usize) -> Self
     {
@@ -306,6 +319,11 @@ impl Display for Mem
         {
             MemBase::Reg(reg) => write!(f, "[{}", reg.name(Width::B64))?,
             MemBase::Rel(label) => write!(f, "[rel {label}")?,
+            MemBase::Got(label) =>
+            {
+                debug_assert!(self.index.is_none() && self.disp == 0, "a got entry has no offset");
+                return write!(f, "[rel {label} wrt ..got]");
+            }
         }
 
         if let Some((index, scale)) = self.index
@@ -339,8 +357,15 @@ pub enum Operand
 
     Mem(Mem),
 
-    /// A symbol: the target of a `call`/`jmp` or a label as an immediate
+    /// A symbol: the target of a `call`/`jmp` to a label of this program.
+    ///
+    /// Never use it as an immediate (`mov rax, label`), that is an absolute address and not
+    /// position independent. Take addresses with `lea reg, [rel label]` instead.
     Label(String),
+
+    /// `label wrt ..plt`: the target of a `call` to an extern function, through the procedure
+    /// linkage table (position independent code)
+    Plt(String),
 }
 
 
@@ -400,6 +425,7 @@ impl Display for Operand
             Self::Imm(imm) => write!(f, "{imm}"),
             Self::Mem(mem) => write!(f, "{mem}"),
             Self::Label(label) => f.write_str(label),
+            Self::Plt(label) => write!(f, "{label} wrt ..plt"),
         }
     }
 }
@@ -444,6 +470,11 @@ mod tests
             "qword [rax + rcx*8]"
         );
         assert_eq!(Mem::global(256).to_string(), "[rel zkg_256]");
+        assert_eq!(
+            Mem::got("ice_print").sized(Width::B64).to_string(),
+            "qword [rel ice_print wrt ..got]"
+        );
+        assert_eq!(Operand::Plt("ice_print".into()).to_string(), "ice_print wrt ..plt");
 
         let layout = FrameLayout {
             ptr_slots: 1,

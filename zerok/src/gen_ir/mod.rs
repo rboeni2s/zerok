@@ -109,7 +109,7 @@ struct GenEnv<'g, 'a>
 
 
 /// The name of the entry point of the ice machine
-const ENTRY_POINT: &str = "main";
+pub const ENTRY_POINT: &str = "main";
 
 
 fn generate_entry_point(

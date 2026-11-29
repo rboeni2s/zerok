@@ -136,20 +136,109 @@ fn iic_keeps_mem_alloc()
 }
 
 
-/// Den emitter gibt es noch nicht
-#[test]
-fn nasm_is_not_implemented_yet()
+fn nasm() -> Config
 {
-    let config = Config {
+    Config {
         backend: Backend::Nasm(Target::SysV64),
         ..Default::default()
-    };
-
-    assert!(compile(func_with_alloc(), &config).is_err());
+    }
 }
 
 
-/// Alle beispiele laufen durch den nativen pfad (lowering und registervergabe), bis zum fehlenden emitter
+/// Instruktionen, die der emitter noch nicht kann, sind ein fehler und werden nicht still ausgelassen
+#[test]
+fn nasm_rejects_unsupported_instructions()
+{
+    let err = compile(func_with_alloc(), &nasm()).unwrap_err();
+    assert!(err.to_string().contains("not supported"), "{err}");
+}
+
+
+/// main() und f(), beide ohne parameter und rückgabewert (dafür braucht es noch `Bind`):
+/// das gerüst wird von nasm assembliert, von gcc als PIE gelinkt und läuft.
+/// Das laden von stack parametern prüft `backend::nasm::func::tests::prologue_and_epilogue`
+#[test]
+fn nasm_scaffolding_assembles_and_links()
+{
+    let tool_missing = |tool: &str| {
+        std::process::Command::new(tool)
+            .arg("--version")
+            .output()
+            .is_err()
+    };
+    if tool_missing("nasm") || tool_missing("gcc")
+    {
+        eprintln!("nasm or gcc is missing, skipping");
+        return;
+    }
+
+    // Wie bei generierten funktionen ohne rückgabewert: das register wird nie geschrieben, hat
+    // also keine klasse und bekommt keine kopie der aufrufkonvention
+    let nop = IrChunk::Ret { val: r(0) };
+    let funcs = vec![
+        FuncIr {
+            chunks: vec![
+                IrChunk::Func {
+                    name: "zk_f".into(),
+                    args: vec![],
+                },
+                nop.clone(),
+            ],
+            regs: RegCounter::default(),
+        },
+        FuncIr {
+            chunks: vec![
+                IrChunk::Func {
+                    name: "main".into(),
+                    args: vec![],
+                },
+                nop,
+            ],
+            regs: RegCounter::default(),
+        },
+    ];
+
+    let asm = compile(funcs, &nasm()).unwrap();
+    assert!(asm.contains("global main"), "{asm}");
+
+    let dir = std::env::temp_dir().join(format!("zerok_scaffolding_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (src, obj, exe) = (dir.join("prog.asm"), dir.join("prog.o"), dir.join("prog"));
+    std::fs::write(&src, &asm).unwrap();
+
+    let run = |cmd: &mut std::process::Command| {
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{cmd:?} failed:\n{}\n{asm}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+
+    run(std::process::Command::new("nasm")
+        .args(["-f", "elf64", "-o"])
+        .arg(&obj)
+        .arg(&src));
+
+    // Ohne -no-pie: der code muss positionsunabhängig sein, warnungen von ld wären ein fehler
+    let link = run(std::process::Command::new("gcc").arg(&obj).arg("-o").arg(&exe));
+    assert!(
+        link.stderr.is_empty(),
+        "ld warned:\n{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+
+    // Der rückgabewert ist noch nicht definiert, das programm muss nur normal enden
+    let status = std::process::Command::new(&exe).status().unwrap();
+    assert!(status.code().is_some(), "crashed: {status:?}");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+
+/// Alle beispiele laufen durch den nativen pfad (lowering und registervergabe), bis zur ersten
+/// instruktion, die der emitter noch nicht kann
 #[test]
 fn nasm_pipeline_runs_on_examples()
 {
@@ -160,10 +249,7 @@ fn nasm_pipeline_runs_on_examples()
         parser,
     };
 
-    let config = Config {
-        backend: Backend::Nasm(Target::SysV64),
-        ..Default::default()
-    };
+    let config = nasm();
 
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../zk_src");
     let mut count = 0;
@@ -184,7 +270,7 @@ fn nasm_pipeline_runs_on_examples()
 
         let funcs = generate_ir(&program, &env);
         let err = compile(funcs, &config).unwrap_err();
-        assert!(err.to_string().contains("not implemented"), "{name}: {err}");
+        assert!(err.to_string().contains("not supported"), "{name}: {err}");
         count += 1;
     }
 

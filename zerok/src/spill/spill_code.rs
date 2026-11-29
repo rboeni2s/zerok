@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 /// ...
 /// [rbp-8(N+1)]       pointer slot N-1
 /// ...                value slots
+/// ...                saved callee saved registers (see `saved_offset`)
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FrameLayout
@@ -75,6 +76,20 @@ impl FrameLayout
     pub fn size(&self) -> usize
     {
         8 * (1 + self.ptr_slots + self.val_slots)
+    }
+
+    /// The offset relative to `rbp` where the prologue saves the `i`-th callee saved register,
+    /// right below the value slots
+    pub fn saved_offset(&self, i: usize) -> i64
+    {
+        -16 - 8 * (self.ptr_slots + self.val_slots + i) as i64
+    }
+
+    /// The bytes the prologue reserves below `rbp`: header, slots and `saved` callee saved
+    /// registers. Rounded up to 16, so `rsp` stays aligned for calls (after `push rbp` it is)
+    pub fn frame_size(&self, saved: usize) -> usize
+    {
+        (self.size() + 8 * saved).next_multiple_of(16)
     }
 }
 
