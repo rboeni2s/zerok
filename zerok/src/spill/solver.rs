@@ -9,6 +9,7 @@ use crate::{
         arch::{Arch, RegFile},
         build_interference_graph,
         cfg::CfgRegs,
+        convention::insert_convention_copies,
         intf_graph::{color, debug, precolor, register_classes},
         spill_code::{FrameLayout, insert_spill_code},
     },
@@ -19,7 +20,8 @@ use std::collections::{HashMap, HashSet};
 
 /// Determines the register colors and possibly their spilling
 ///
-/// Colors the graph and inserts spill code until no register is spilled anymore
+/// First inserts the copies of the calling convention of `A`, then
+/// colors the graph and inserts spill code until no register is spilled anymore
 /// (Chaitin-Briggs). Returns the colored graph and the stack slots
 /// used by the spill code.
 ///
@@ -48,6 +50,10 @@ pub fn color_and_spill<A: Arch>(
             .expect("Failed to write debug graph");
         }
     };
+
+    // Copy parameters, arguments, results and return values into registers pinned to the
+    // machine registers of the calling convention (see `convention`)
+    insert_convention_copies::<A>(func_chunk, regs);
 
     // check if this function can even be colored (A <= k)
     if let Err(msg) = check_allocatable::<A>(func_chunk)

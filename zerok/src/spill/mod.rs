@@ -1,5 +1,6 @@
 pub mod arch;
 pub mod cfg;
+pub mod convention;
 pub mod intf_graph;
 pub mod liveness;
 pub mod reg_helper;

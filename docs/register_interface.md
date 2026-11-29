@@ -174,8 +174,33 @@ Daraus leitet ein generischer Durchlauf über den IR die Vorfärbung ab:
 | `Ret` bzw. `Reserved::Return` | `RETURN` der Klasse |
 | jedes Register in `out[n] \ def[n]` an einem `Call` | interferiert mit allen `CALLER_SAVED` seiner Klasse |
 
-Die Zuweisungen der Parameter werden als Move-Kanten zu den Maschinenregistern umgesetzt, nicht
-als Interferenz. Eine gute Färbung lässt den Move dann ganz wegfallen.
+**Umsetzung (`zerok/src/spill/convention.rs`):** Die virtuellen Register selbst werden nicht
+vorgefärbt, denn dann gälte die Bedingung für ihre ganze Lebenszeit. Ein Parameter in `rdi`, der als
+zweites Argument (`rsi`) weitergegeben wird, oder zwei Call-Ergebnisse in `rax`, die gleichzeitig
+leben, wären dann nicht färbbar. Bloße Move-Kanten als Hinweis reichen aber auch nicht: Kann die
+Färbung einen Hinweis nicht einhalten, liegt der Wert am falschen Ort.
+
+Deshalb kopiert `insert_convention_copies` vor der Allokation jeden Parameter, jedes Argument,
+jedes Ergebnis und jeden Rückgabewert (`Bind`) in ein frisches Register, das nur über eine
+Instruktion lebt:
+
+```
+Func f(T0, T1)          ; T0 -> rdi, T1 -> rsi
+R0 = T0
+R1 = T1
+T2 = R1                 ; T2 -> rdi
+T3 = R0                 ; T3 -> rsi
+T4 = Call g(T2, T3)     ; T4 -> rax
+R5 = T4
+T5 = R5                 ; T5 -> rax
+Ret T5
+```
+
+`precolor` erkennt diese Register an ihrer Position im IR (`pinned_regs`) und gibt ihnen
+`NodeColor::Precolored` mit der Farbe der Aufrufkonvention. Sie werden nie vereinfacht oder
+gespillt. Die Kopien werden im Graphen zu Move-Kanten, über die die Färbung (und später das
+Coalescing) den Move oft ganz wegfallen lässt. Bleibt er stehen, ist der Code trotzdem korrekt.
+Parameter und Argumente auf dem Stack werden noch nicht behandelt.
 
 Befehle mit festen Registern (x86 `idiv` → `rax`/`rdx`, Shift → `cl`) kommen später über eine
 zusätzliche Methode mit leerer Default-Implementierung dazu.

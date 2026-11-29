@@ -222,10 +222,11 @@ Es gelten die drei Regeln aus der Vorlesung (Folie 3), angewendet auf jedes gesp
   in jeder Funktion neu.
 - Ein Register, das in derselben Instruktion mehrfach gelesen wird (`x * x`), wird nur einmal
   geladen.
-- **Parameter:** `Func` *schreibt* seine Parameter (Folie 12). Der Parameter wird in `Func` durch
-  ein frisches Register ersetzt, direkt danach folgt der `SpillStore`. Weil `precolor` die
-  Parameter aus `Func` liest, bekommt das frische Register automatisch den Hint auf das Register
-  der Aufrufkonvention.
+- **Parameter:** `Func` *schreibt* seine Parameter (Folie 12). Durch die Kopien der
+  Aufrufkonvention (`convention.rs`) stehen in `Func` nur noch gepinnte Register, die nie gespillt
+  werden. Gespillt wird das eigentliche Parameter-Register, das im `Bind` direkt danach
+  geschrieben wird. Ohne die Kopien (Stack-Parameter) wird der Parameter in `Func` durch ein
+  frisches Register ersetzt, direkt danach folgt der `SpillStore`.
 
 Beispiel aus `float_across_call` (`spilling.zk`), wo `x` und `y` gespillt werden:
 

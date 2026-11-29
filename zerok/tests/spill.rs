@@ -7,7 +7,9 @@ use zerok::parser::atom::Atom;
 use zerok::spill::cfg::{CfgRegs, cfg_successors, split_functions};
 use zerok::spill::arch::target::{SysV64, SysV64Gpr, SysV64Xmm};
 use zerok::spill::arch::{Arch, EmptyFile, ParamLoc, RegFile};
+use zerok::spill::convention::insert_convention_copies;
 use zerok::spill::intf_graph::{precolor, register_classes};
+use zerok::spill::reg_helper::counter_after;
 use zerok::spill::{
     CmdIdx,
     Color,
@@ -42,6 +44,24 @@ fn trk(reg: usize, kind: Kind) -> IrTypedReg<Kind>
     IrTypedReg {
         reg: IrReg::R(reg),
         kind,
+    }
+}
+
+/// Die nummer eines geschriebenen R registers
+trait GetR
+{
+    fn get_r(&self) -> usize;
+}
+
+impl GetR for IrTypedReg<Kind>
+{
+    fn get_r(&self) -> usize
+    {
+        match self.reg
+        {
+            IrReg::R(reg) => reg,
+            IrReg::G(_) => panic!("{self:?} is not an R register"),
+        }
     }
 }
 
@@ -675,6 +695,14 @@ fn phys_nodes()
 // --- Vorfärbung ---
 
 
+/// `chunks` mit den kopien der aufrufkonvention (SysV64), frische register hinter dem höchsten
+fn lowered(mut chunks: Vec<IrChunk<EnvEntry, Kind>>) -> Vec<IrChunk<EnvEntry, Kind>>
+{
+    let regs = counter_after(&chunks);
+    insert_convention_copies::<SysV64>(&mut chunks, &regs);
+    chunks
+}
+
 /// Interferenzgraph von `chunks` inklusive vorfärbung (SysV64)
 fn precolored_graph_of(chunks: &[IrChunk<EnvEntry, Kind>]) -> IntfGraph
 {
@@ -689,17 +717,28 @@ fn gpr(reg: SysV64Gpr) -> NodeId
     NodeId::Phys(RegClass::Gpr, SysV64Gpr::color_of(reg).unwrap())
 }
 
-fn xmm(reg: SysV64Xmm) -> NodeId
-{
-    NodeId::Phys(RegClass::Float, SysV64Xmm::color_of(reg).unwrap())
-}
-
 /// Alle maschinenregister, mit denen `reg` über eine kante vom typ `edge` verbunden ist
 fn phys_partners<N: IntfNode>(graph: &IntfGraph, reg: usize, edge: IntfEdge) -> BTreeSet<NodeId>
 {
     neighbours::<N>(graph, v(reg), edge)
         .filter(|id| id.virt().is_none())
         .collect()
+}
+
+/// Die farbe des virtuellen registers `reg` der klasse `N`
+fn color_of<N: IntfNode>(graph: &IntfGraph, reg: usize) -> NodeColor
+{
+    graph.get::<N>(v(reg)).unwrap().color()
+}
+
+fn pinned_gpr(reg: SysV64Gpr) -> NodeColor
+{
+    NodeColor::Precolored(SysV64Gpr::color_of(reg).unwrap())
+}
+
+fn pinned_xmm(reg: SysV64Xmm) -> NodeColor
+{
+    NodeColor::Precolored(SysV64Xmm::color_of(reg).unwrap())
 }
 
 
@@ -737,68 +776,125 @@ fn precolor_phys_nodes()
 /// f(R1: i64, R2: f64, R3: i64, R4..R9: i64)
 /// -- gpr und float zählen getrennt, ab dem 7. gpr parameter geht es auf den stack
 #[test]
-fn precolor_func_params()
+fn convention_func_params()
 {
     let mut args = vec![trk(1, Kind::I64), trk(2, Kind::F64), trk(3, Kind::I64)];
     args.extend((4..=9).map(tr));
 
-    let chunks = vec![
+    let chunks = lowered(vec![
         IrChunk::Func {
             name: "f".into(),
             args,
         },
         IrChunk::Label { name: "L".into() },
-    ];
+    ]);
+
+    // Register parameter werden durch frische register ersetzt (ab 256, siehe `RegCounter`) und danach kopiert,
+    // stack parameter bleiben wie sie sind
+    let mut args = vec![trk(256, Kind::I64), trk(257, Kind::F64), trk(258, Kind::I64)];
+    args.extend((259..=262).map(tr));
+    args.extend([tr(8), tr(9)]);
+
+    let mut expected = vec![IrChunk::Func {
+        name: "f".into(),
+        args,
+    }];
+    expected.push(IrChunk::Bind {
+        val: r(256),
+        reg: tr(1),
+    });
+    expected.push(IrChunk::Bind {
+        val: r(257),
+        reg: trk(2, Kind::F64),
+    });
+    expected.extend((258..=262).map(|t| {
+        IrChunk::Bind {
+            val: r(t),
+            reg: tr(t - 255),
+        }
+    }));
+    expected.push(IrChunk::Label { name: "L".into() });
+
+    assert_eq!(chunks, expected);
 
     let graph = precolored_graph_of(&chunks);
-    let hint = |reg| phys_partners::<GprNode>(&graph, reg, IntfEdge::Move);
 
-    assert_eq!(hint(1), BTreeSet::from([gpr(SysV64Gpr::Rdi)]));
-    assert_eq!(
-        phys_partners::<FloatNode>(&graph, 2, IntfEdge::Move),
-        BTreeSet::from([xmm(SysV64Xmm::Xmm0)])
-    );
-    assert_eq!(hint(3), BTreeSet::from([gpr(SysV64Gpr::Rsi)]));
-    assert_eq!(hint(7), BTreeSet::from([gpr(SysV64Gpr::R9)]));
+    assert_eq!(color_of::<GprNode>(&graph, 256), pinned_gpr(SysV64Gpr::Rdi));
+    assert_eq!(color_of::<FloatNode>(&graph, 257), pinned_xmm(SysV64Xmm::Xmm0));
+    assert_eq!(color_of::<GprNode>(&graph, 258), pinned_gpr(SysV64Gpr::Rsi));
+    assert_eq!(color_of::<GprNode>(&graph, 262), pinned_gpr(SysV64Gpr::R9));
 
-    // Stack parameter
-    assert!(hint(8).is_empty());
-    assert!(hint(9).is_empty());
+    // Die eigentlichen parameter und die stack parameter werden frei gefärbt
+    for reg in [1, 3, 7, 8, 9]
+    {
+        assert_eq!(color_of::<GprNode>(&graph, reg), NodeColor::Uncolored);
+    }
 
-    // Die kante ist auch vom maschinenregister aus sichtbar
-    assert_eq!(
-        virt(neighbours::<GprNode>(&graph, gpr(SysV64Gpr::Rdi), IntfEdge::Move)),
-        set(&[1])
-    );
+    // Die kopie wird zur move kante, es gibt keine hinweise direkt an die maschinenregister mehr
+    assert_eq!(move_partners(&graph, 1), set(&[256]));
+    assert!(phys_partners::<GprNode>(&graph, 1, IntfEdge::Move).is_empty());
 }
 
 
 /// f(R1): R2 = g(R1); R3 = R1 + R2; return R3
 /// -- R1 lebt über den call und darf in keinem caller-saved register liegen
 #[test]
-fn precolor_call()
+fn convention_call()
 {
-    let chunks = vec![
-        /* 0 */
+    let chunks = lowered(vec![
         IrChunk::Func {
             name: "f".into(),
             args: vec![tr(1)],
         },
-        /* 1 */
         IrChunk::Call {
             name: "g".into(),
             args: vec![r(1)],
             reg: tr(2),
         },
-        /* 2 */
         IrChunk::Bin {
             op: IrOp::Add,
             lhs: r(1),
             rhs: r(2),
             reg: tr(3),
         },
-        /* 3 */ IrChunk::Ret { val: r(3) },
+        IrChunk::Ret { val: r(3) },
+    ]);
+
+    let expected = vec![
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![tr(256)],
+        },
+        IrChunk::Bind {
+            val: r(256),
+            reg: tr(1),
+        },
+        IrChunk::Bind {
+            val: r(1),
+            reg: tr(257),
+        },
+        IrChunk::Call {
+            name: "g".into(),
+            args: vec![r(257)],
+            reg: tr(258),
+        },
+        IrChunk::Bind {
+            val: r(258),
+            reg: tr(2),
+        },
+        IrChunk::Bin {
+            op: IrOp::Add,
+            lhs: r(1),
+            rhs: r(2),
+            reg: tr(3),
+        },
+        IrChunk::Bind {
+            val: r(3),
+            reg: tr(259),
+        },
+        IrChunk::Ret { val: r(259) },
     ];
+    assert_eq!(chunks, expected);
 
     let graph = precolored_graph_of(&chunks);
 
@@ -807,31 +903,27 @@ fn precolor_call()
     assert_eq!(phys_partners::<GprNode>(&graph, 1, IntfEdge::Interferes), caller_saved);
 
     // Das ergebnis wird vom call selbst geschrieben, lebt also nicht über ihn hinweg
-    assert!(phys_partners::<GprNode>(&graph, 2, IntfEdge::Interferes).is_empty());
+    assert!(phys_partners::<GprNode>(&graph, 258, IntfEdge::Interferes).is_empty());
 
-    // Hinweise: R1 ist parameter von f und argument von g (beide male rdi),
-    // R2 kommt in rax zurück, R3 wird in rax zurückgegeben
-    assert_eq!(
-        phys_partners::<GprNode>(&graph, 1, IntfEdge::Move),
-        BTreeSet::from([gpr(SysV64Gpr::Rdi)])
-    );
-    assert_eq!(
-        phys_partners::<GprNode>(&graph, 2, IntfEdge::Move),
-        BTreeSet::from([gpr(SysV64Gpr::Rax)])
-    );
-    assert_eq!(
-        phys_partners::<GprNode>(&graph, 3, IntfEdge::Move),
-        BTreeSet::from([gpr(SysV64Gpr::Rax)])
-    );
+    // Parameter, argument, ergebnis und rückgabewert sind gepinnt
+    assert_eq!(color_of::<GprNode>(&graph, 256), pinned_gpr(SysV64Gpr::Rdi));
+    assert_eq!(color_of::<GprNode>(&graph, 257), pinned_gpr(SysV64Gpr::Rdi));
+    assert_eq!(color_of::<GprNode>(&graph, 258), pinned_gpr(SysV64Gpr::Rax));
+    assert_eq!(color_of::<GprNode>(&graph, 259), pinned_gpr(SysV64Gpr::Rax));
+
+    // ...und über die kopien mit den eigentlichen registern verbunden
+    assert_eq!(move_partners(&graph, 1), set(&[256, 257]));
+    assert_eq!(move_partners(&graph, 2), set(&[258]));
+    assert_eq!(move_partners(&graph, 3), set(&[259]));
 }
 
 
 /// f(R1: f64): R2 = g(1, 2.0, R1); return R2
-/// -- literale haben kein register, zählen aber für die positionen der argumente mit
+/// -- literale werden ebenfalls in ihr register kopiert
 #[test]
-fn precolor_call_literal_args()
+fn convention_call_literal_args()
 {
-    let chunks = vec![
+    let chunks = lowered(vec![
         IrChunk::Func {
             name: "f".into(),
             args: vec![trk(1, Kind::F64)],
@@ -846,20 +938,158 @@ fn precolor_call_literal_args()
             reg: trk(2, Kind::F64),
         },
         IrChunk::Ret { val: r(2) },
-    ];
+    ]);
+
+    assert_eq!(
+        chunks[2..=5],
+        [
+            IrChunk::Bind {
+                val: EnvEntry::Atom(Atom::Int(1)),
+                reg: trk(257, Kind::I32),
+            },
+            IrChunk::Bind {
+                val: EnvEntry::Atom(Atom::Float(2.0)),
+                reg: trk(258, Kind::F32),
+            },
+            IrChunk::Bind {
+                val: r(1),
+                reg: trk(259, Kind::F64),
+            },
+            IrChunk::Call {
+                name: "g".into(),
+                args: vec![r(257), r(258), r(259)],
+                reg: trk(260, Kind::F64),
+            },
+        ]
+    );
 
     let graph = precolored_graph_of(&chunks);
 
     // R1 ist parameter von f (xmm0) und das zweite float argument von g (xmm1)
-    assert_eq!(
-        phys_partners::<FloatNode>(&graph, 1, IntfEdge::Move),
-        BTreeSet::from([xmm(SysV64Xmm::Xmm0), xmm(SysV64Xmm::Xmm1)])
-    );
+    assert_eq!(color_of::<FloatNode>(&graph, 256), pinned_xmm(SysV64Xmm::Xmm0));
+    assert_eq!(color_of::<GprNode>(&graph, 257), pinned_gpr(SysV64Gpr::Rdi));
+    assert_eq!(color_of::<FloatNode>(&graph, 258), pinned_xmm(SysV64Xmm::Xmm0));
+    assert_eq!(color_of::<FloatNode>(&graph, 259), pinned_xmm(SysV64Xmm::Xmm1));
 
     // Float ergebnis und rückgabewert liegen in xmm0
-    assert_eq!(
-        phys_partners::<FloatNode>(&graph, 2, IntfEdge::Move),
-        BTreeSet::from([xmm(SysV64Xmm::Xmm0)])
+    assert_eq!(color_of::<FloatNode>(&graph, 260), pinned_xmm(SysV64Xmm::Xmm0));
+    assert_eq!(color_of::<FloatNode>(&graph, 261), pinned_xmm(SysV64Xmm::Xmm0));
+}
+
+
+/// Ohne die kopien wäre R1 parameter (rdi) und argument (rsi) zugleich: das ist ein fehler
+#[test]
+#[should_panic(expected = "are the copies of the calling convention missing?")]
+fn precolor_without_copies_panics()
+{
+    let chunks = vec![
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![tr(1)],
+        },
+        IrChunk::Call {
+            name: "g".into(),
+            args: vec![EnvEntry::Atom(Atom::Int(0)), r(1)],
+            reg: tr(2),
+        },
+        IrChunk::Ret { val: r(2) },
+    ];
+
+    precolored_graph_of(&chunks);
+}
+
+
+/// Prüft eine fertige färbung: jeder knoten hat eine farbe und interferierende knoten
+/// (auch maschinenregister) haben nie dieselbe
+fn assert_valid_coloring<N: IntfNode>(graph: &IntfGraph)
+{
+    for node in graph.variants::<N>()
+    {
+        let color = node
+            .color()
+            .color()
+            .unwrap_or_else(|| panic!("{:?} has no color", node.id()));
+
+        for other in neighbours::<N>(graph, node.id(), IntfEdge::Interferes)
+        {
+            assert_ne!(
+                graph.get::<N>(other).unwrap().color().color(),
+                Some(color),
+                "{:?} and {other:?} interfere, but share {color:?}",
+                node.id()
+            );
+        }
+    }
+}
+
+
+/// f(R1, R2): R3 = g(R2, R1); R4 = R1 + R3; return R4
+/// -- die parameter werden vertauscht weitergegeben, R1 lebt über den call.
+/// Mit reinen hinweisen hätte R1 rdi bekommen und das argument in rsi wäre falsch gewesen
+#[test]
+fn convention_swapped_args()
+{
+    let mut chunks = vec![
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![tr(1), tr(2)],
+        },
+        IrChunk::Call {
+            name: "g".into(),
+            args: vec![r(2), r(1)],
+            reg: tr(3),
+        },
+        IrChunk::Bin {
+            op: IrOp::Add,
+            lhs: r(1),
+            rhs: r(3),
+            reg: tr(4),
+        },
+        IrChunk::Ret { val: r(4) },
+    ];
+
+    let regs = counter_after(&chunks);
+    let (graph, _) = color_and_spill::<SysV64>(&mut chunks, &regs);
+    assert_valid_coloring::<GprNode>(&graph);
+
+    let color = |entry: &EnvEntry| {
+        let EnvEntry::Register(reg) = entry
+        else
+        {
+            panic!("{entry:?} is not a register")
+        };
+        color_of::<GprNode>(&graph, *reg).color().unwrap()
+    };
+    let reg = |reg: SysV64Gpr| SysV64Gpr::color_of(reg).unwrap();
+
+    for chunk in &chunks
+    {
+        match chunk
+        {
+            IrChunk::Func { args, .. } =>
+            {
+                let colors: Vec<_> = args.iter().map(|a| color(&r(a.get_r()))).collect();
+                assert_eq!(colors, [reg(SysV64Gpr::Rdi), reg(SysV64Gpr::Rsi)]);
+            }
+
+            IrChunk::Call { args, reg: res, .. } =>
+            {
+                let colors: Vec<_> = args.iter().map(color).collect();
+                assert_eq!(colors, [reg(SysV64Gpr::Rdi), reg(SysV64Gpr::Rsi)]);
+                assert_eq!(color(&r(res.get_r())), reg(SysV64Gpr::Rax));
+            }
+
+            IrChunk::Ret { val } => assert_eq!(color(val), reg(SysV64Gpr::Rax)),
+            _ => (),
+        }
+    }
+
+    // R1 lebt über den call, also in einem callee-saved register
+    let r1 = color_of::<GprNode>(&graph, 1).color().unwrap();
+    assert!(
+        SysV64Gpr::CALLEE_SAVED
+            .iter()
+            .any(|&callee| SysV64Gpr::color_of(callee) == Some(r1))
     );
 }
 
@@ -869,7 +1099,6 @@ fn precolor_call_literal_args()
 // ---------------------------------------------------------------------------------------------
 
 use ir::Slot;
-use zerok::spill::reg_helper::counter_after;
 use zerok::spill::spill_code::insert_spill_code;
 use zerok::spill::{FrameLayout, check_allocatable, color_and_spill};
 
