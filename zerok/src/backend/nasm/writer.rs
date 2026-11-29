@@ -61,7 +61,9 @@ impl Asm
             .collect::<Vec<_>>()
             .join(", ");
 
-        self.line(format_args!("    {mnemonic:<OPERAND_COLUMN$}{operands}"))
+        // At least one space, even if the mnemonic is longer than the column (`cvttsd2si`)
+        let pad = OPERAND_COLUMN - 1;
+        self.line(format_args!("    {mnemonic:<pad$} {operands}"))
     }
 
     /// `    ; text`

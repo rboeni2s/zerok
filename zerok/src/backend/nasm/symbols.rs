@@ -73,7 +73,10 @@ impl Symbols
     }
 
     /// Whether `label` is extern, i.e. not defined in the program
-    #[allow(dead_code, reason = "needed by calls and label operands, which are not emitted yet")]
+    #[allow(
+        dead_code,
+        reason = "needed by calls and label operands, which are not emitted yet"
+    )]
     pub fn is_extern(&self, label: &str) -> bool
     {
         !self.defined.contains(label)
@@ -142,9 +145,11 @@ mod tests
     #[test]
     fn collects_defined_extern_and_globals()
     {
-        let reg = |reg| IrTypedReg {
-            reg,
-            kind: Kind::I64,
+        let reg = |reg| {
+            IrTypedReg {
+                reg,
+                kind: Kind::I64,
+            }
         };
 
         let func = FuncIr {

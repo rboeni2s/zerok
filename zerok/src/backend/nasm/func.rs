@@ -17,6 +17,10 @@
 //!
 //! Every instruction is preceded by its IIC as a comment.
 
+
+mod gen_fn;
+
+
 use super::{
     X86Arch,
     operand::{Mem, Operand, Reg, Width},
@@ -24,17 +28,17 @@ use super::{
     writer::Asm,
 };
 use crate::{
-    annotator::Kind,
+    annotator::{EnvEntry, Kind},
     backend::RegAllocations,
     gen_ir::FuncIr,
     spill::{
         RegNum,
-        arch::{ParamLoc, target::SysV64Gpr},
+        arch::{ParamLoc, RegFile, target::SysV64Gpr},
         cfg::CfgRegs,
         reg_helper::GetRegR,
     },
 };
-use anyhow::{Context, bail};
+use anyhow::{Context, Result, bail};
 use ir::{IrChunk, IrTypedReg, Slot, ToIIC};
 use std::{collections::HashMap, marker::PhantomData};
 
@@ -44,20 +48,33 @@ use std::{collections::HashMap, marker::PhantomData};
 const STACK_PARAMS_OFFSET: i64 = 16;
 
 
+/// Destination location of a value
+enum Dst
+{
+    Reg(Reg),
+    Mem(Mem),
+}
+
+
+/// Source location of a value
+enum Src
+{
+    Reg(Reg),
+    Imm(i64),
+    Mem(Mem),
+    Addr(String),
+}
+
+
 /// Writes the code of one function into an [`Asm`]
 pub struct FuncEmitter<'a, A>
 {
     func: &'a FuncIr,
     allocs: &'a RegAllocations,
-    #[allow(
-        dead_code,
-        reason = "needed to choose between labels and extern symbols"
-    )]
     symbols: &'a Symbols,
     asm: &'a mut Asm,
 
     /// The kind of every register written in the function
-    #[allow(dead_code, reason = "needed for the widths and signedness of operands")]
     kinds: HashMap<RegNum, Kind>,
 
     _arch: PhantomData<A>,
@@ -134,6 +151,18 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                         .with_context(|| format!("prologue of {name}"))?;
                 }
 
+                IrChunk::Bind { val, reg } => self.emit_bind(val, reg)?,
+                IrChunk::MemWrite {
+                    value,
+                    base,
+                    offset,
+                } => self.emit_mem_write(value, base, offset)?,
+
+                IrChunk::Label { name } =>
+                {
+                    self.asm.label(name);
+                }
+
                 IrChunk::Ret { .. } => self.epilogue(),
 
                 _ => bail!("{name}: `{iic}` is not supported by the NASM emitter yet"),
@@ -141,6 +170,326 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         }
 
         Ok(())
+    }
+
+    /// Emits asm to load `src` into `dst`, both are of type `kind` (no conversion).
+    ///
+    /// ```text
+    /// Gpr <- Gpr      mov     eax, edi            nothing if both are the same register
+    /// Xmm <- Xmm      movaps  xmm0, xmm1          the whole register, no dependency on xmm0
+    /// Gpr <- Imm      mov     eax, 42             NASM picks the encoding (movabs for large ones)
+    /// Gpr <- Mem      mov     eax, [rel zkg_256]  the register gives the size
+    /// Xmm <- Mem      movsd   xmm0, [rel zkg_256]
+    /// Gpr <- Addr     lea     rax, [rel zk_g]                 label of this program
+    ///                 mov     rax, [rel ice_print wrt ..got]  extern symbol
+    /// ```
+    fn emit_load_into(&mut self, dst: Reg, src: Src, kind: Kind) -> Result<()>
+    {
+        let width =
+            Width::of(kind).with_context(|| format!("a value of kind {kind:?} has no width"))?;
+
+        match (dst, src)
+        {
+            (Reg::Gpr(d), Src::Reg(Reg::Gpr(s))) =>
+            {
+                if d != s
+                {
+                    self.asm
+                        .ins("mov", &[dst.sized(width), Operand::Gpr(s, width)]);
+                }
+            }
+
+            (Reg::Xmm(d), Src::Reg(Reg::Xmm(s))) =>
+            {
+                if d != s
+                {
+                    self.asm.ins("movaps", &[Operand::Xmm(d), Operand::Xmm(s)]);
+                }
+            }
+
+            (Reg::Gpr(_), Src::Imm(imm)) =>
+            {
+                // Literals are stored as their bits (u64): a 32 bit destination only takes the
+                // lower half, otherwise NASM warns and truncates itself
+                let imm = match width
+                {
+                    Width::B64 => imm,
+                    _ => i64::from(imm as u32),
+                };
+
+                self.asm.ins("mov", &[dst.sized(width), Operand::Imm(imm)]);
+            }
+
+            (dst, Src::Mem(mem)) =>
+            {
+                self.asm
+                    .ins(load_mnemonic(dst, width), &[dst.sized(width), mem.into()]);
+            }
+
+            // Addresses are 64 bit and must be position independent, never `mov rax, label`
+            (Reg::Gpr(_), Src::Addr(label)) =>
+            {
+                let dst = dst.sized(Width::B64);
+
+                if self.symbols.is_extern(&label)
+                {
+                    self.asm.ins("mov", &[dst, Mem::got(label).into()]);
+                }
+                else
+                {
+                    self.asm.ins("lea", &[dst, Mem::rel(label).into()]);
+                }
+            }
+
+            (Reg::Xmm(_), Src::Imm(_)) => bail!("float literals are not supported yet"),
+            (Reg::Xmm(_), Src::Addr(label)) =>
+            {
+                bail!("the address {label} can not live in a float register")
+            }
+
+            // Without a conversion class and kind of both sides agree, so this is a bug in the allocation
+            (dst, Src::Reg(src)) =>
+            {
+                bail!("can not copy {src:?} into {dst:?} without a conversion ({kind:?})")
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Emits asm to store the value of `src` at `mem`. `width` should be the width of `src`
+    fn emit_store(&mut self, mem: Mem, src: Reg, width: Width)
+    {
+        self.asm
+            .ins(load_mnemonic(src, width), &[mem.into(), src.sized(width)]);
+    }
+
+    /// Emits asm to convert `src` of type `src_kind` into `dst` of type `dst_kind`.
+    ///
+    /// Keeps the invariant, that a value of 32 bit has the upper half of its register zeroed:
+    ///
+    /// ```text
+    /// i32 -> i64/u64              movsxd  rax, eax        also in the same register
+    /// u32/char/bool -> i64/u64    mov     eax, ecx        nothing in the same register
+    /// 64 bit -> 32 bit            mov     eax, eax        also in the same register (truncates)
+    /// same width                  mov     rax, rcx        nothing in the same register
+    /// f32 <-> f64                 cvtss2sd / cvtsd2ss
+    /// i32/i64 -> float            cvtsi2ss / cvtsi2sd xmm0, eax/rax
+    /// u32 -> float                cvtsi2sd xmm0, rax      the upper half is zero, so it is exact
+    /// float -> i32/i64            cvttsd2si eax/rax, xmm0
+    /// float -> u32                cvttsd2si rax, xmm0 + mov eax, eax
+    /// u64 <-> float               not supported yet
+    /// ```
+    fn emit_convert_into(
+        &mut self,
+        dst: Reg,
+        dst_kind: Kind,
+        src: Src,
+        src_kind: Kind,
+    ) -> Result<()>
+    {
+        let unsupported = || format!("conversion from {src_kind:?} to {dst_kind:?}");
+        let dst_width = Width::of(dst_kind).with_context(unsupported)?;
+        let src_width = Width::of(src_kind).with_context(unsupported)?;
+
+        // Only convert between registers: everything else is loaded into the scratch register
+        // of its class first (never allocated, free within a single instruction)
+        let src = match src
+        {
+            Src::Reg(reg) => reg,
+            src =>
+            {
+                let scratch = scratch_reg::<A>(src_kind);
+                self.emit_load_into(scratch, src, src_kind)?;
+                scratch
+            }
+        };
+
+        match (dst, src)
+        {
+            // Integers, chars, bools and addresses
+            (Reg::Gpr(d), Reg::Gpr(s)) =>
+            {
+                let same = d == s;
+
+                match (src_width, dst_width)
+                {
+                    // The upper half has to be filled with the sign
+                    (Width::B32, Width::B64) if src_kind.is_signed() =>
+                    {
+                        self.asm
+                            .ins("movsxd", &[dst.sized(Width::B64), src.sized(Width::B32)]);
+                    }
+
+                    // The upper half already is zero
+                    (Width::B32, Width::B64) if !same =>
+                    {
+                        self.asm
+                            .ins("mov", &[dst.sized(Width::B32), src.sized(Width::B32)]);
+                    }
+
+                    // Truncation: writing the 32 bit register zeroes the upper half
+                    (Width::B64, Width::B32) =>
+                    {
+                        self.asm
+                            .ins("mov", &[dst.sized(Width::B32), src.sized(Width::B32)]);
+                    }
+
+                    // Same width, only the interpretation changes (i32 <-> u32, char <-> u32, ...)
+                    (w, _) if !same && src_width == dst_width =>
+                    {
+                        self.asm.ins("mov", &[dst.sized(w), src.sized(w)]);
+                    }
+
+                    (Width::B32, Width::B64)
+                    | (Width::B32, Width::B32)
+                    | (Width::B64, Width::B64) =>
+                    {
+                        // Same register, nothing to do
+                    }
+
+                    _ =>
+                    {
+                        bail!(
+                            "{} with {src_width:?} and {dst_width:?} bits",
+                            unsupported()
+                        )
+                    }
+                }
+            }
+
+            (Reg::Xmm(d), Reg::Xmm(s)) =>
+            {
+                match (src_kind, dst_kind)
+                {
+                    (Kind::F32, Kind::F64) =>
+                    {
+                        _ = self
+                            .asm
+                            .ins("cvtss2sd", &[dst.sized(Width::B64), src.sized(Width::B64)])
+                    }
+                    (Kind::F64, Kind::F32) =>
+                    {
+                        _ = self
+                            .asm
+                            .ins("cvtsd2ss", &[dst.sized(Width::B64), src.sized(Width::B64)])
+                    }
+                    (from, to) if from == to && d != s =>
+                    {
+                        _ = self.asm.ins("movaps", &[Operand::Xmm(d), Operand::Xmm(s)])
+                    }
+                    (from, to) if from == to => (),
+                    _ => bail!(unsupported()),
+                }
+            }
+
+            (Reg::Xmm(_), Reg::Gpr(_)) =>
+            {
+                let mnemonic = match dst_kind
+                {
+                    Kind::F32 => "cvtsi2ss",
+                    Kind::F64 => "cvtsi2sd",
+                    _ => bail!(unsupported()),
+                };
+
+                // cvtsi2s* converts a signed integer: an u32 is converted as the i64 it is in its
+                // 64 bit register (zero extended)
+                let width = match src_kind
+                {
+                    Kind::I32 => Width::B32,
+                    Kind::I64 | Kind::U32 => Width::B64,
+                    _ => bail!(unsupported()),
+                };
+
+                self.asm
+                    .ins(mnemonic, &[dst.sized(Width::B64), src.sized(width)]);
+            }
+
+            (Reg::Gpr(_), Reg::Xmm(_)) =>
+            {
+                let mnemonic = match src_kind
+                {
+                    Kind::F32 => "cvttss2si",
+                    Kind::F64 => "cvttsd2si",
+                    _ => bail!(unsupported()),
+                };
+
+                match dst_kind
+                {
+                    Kind::I32 =>
+                    {
+                        _ = self
+                            .asm
+                            .ins(mnemonic, &[dst.sized(Width::B32), src.sized(Width::B64)])
+                    }
+                    Kind::I64 =>
+                    {
+                        _ = self
+                            .asm
+                            .ins(mnemonic, &[dst.sized(Width::B64), src.sized(Width::B64)])
+                    }
+
+                    // Through 64 bit, so values above i32::MAX are not lost.
+                    // Then zero the upper half again (only out of range values set it)
+                    Kind::U32 =>
+                    {
+                        self.asm
+                            .ins(mnemonic, &[dst.sized(Width::B64), src.sized(Width::B64)])
+                            .ins("mov", &[dst.sized(Width::B32), dst.sized(Width::B32)]);
+                    }
+
+                    _ => bail!(unsupported()),
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Returns the physical destination of `reg` as `Some(Dst)`. Returns `None`
+    /// if the virtual register `reg` does not need a physical destination
+    fn dst(&self, reg: &IrTypedReg<Kind>) -> Result<Option<Dst>>
+    {
+        if Width::of(reg.kind).is_none()
+        {
+            return Ok(None);
+        }
+
+        let dst = match reg.reg
+        {
+            ir::IrReg::R(idx) => Dst::Reg(self.reg(RegNum(idx))?),
+            ir::IrReg::G(idx) => Dst::Mem(Mem::global(idx)),
+        };
+
+        Ok(Some(dst))
+    }
+
+    /// returns physical location and Kind of an operand `entry`
+    fn src(&self, entry: &EnvEntry, expected: Kind) -> Result<(Src, Kind)>
+    {
+        match entry
+        {
+            EnvEntry::Atom(atom) =>
+            {
+                match Operand::imm_of(atom)
+                {
+                    Some(Operand::Imm(i)) => Ok((Src::Imm(i), expected)),
+                    _ => bail!("Not supported yet"),
+                }
+            }
+            EnvEntry::Register(r) =>
+            {
+                Ok((
+                    Src::Reg(self.reg(RegNum(*r))?),
+                    *self
+                        .kinds
+                        .get(&RegNum(*r))
+                        .context(format!("{r} is read but never written"))?,
+                ))
+            }
+            EnvEntry::Global(g) => Ok((Src::Mem(Mem::global(*g)), expected)),
+            EnvEntry::Label(l) => Ok((Src::Addr(l.to_string()), Kind::Intern)),
+        }
     }
 
     /// The prologue at the `Frame` of the function (right after its `Func`).
@@ -256,6 +605,17 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             .with_context(|| format!("{reg} has no machine register"))?;
 
         Ok(Reg::of::<A>(class, color))
+    }
+}
+
+
+/// Gets the scratch register from the architecture
+fn scratch_reg<A: X86Arch>(src_kind: Kind) -> Reg
+{
+    match src_kind.is_float()
+    {
+        true => Reg::Xmm(A::Float::SCRATCH),
+        false => Reg::Gpr(A::Gpr::SCRATCH),
     }
 }
 

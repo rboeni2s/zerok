@@ -1,9 +1,10 @@
 //! ```text
 //! IIC           color_and_spill::<A>                           -> to_iic
-//! NASM<A>       lower_runtime_calls -> color_and_spill::<A>    -> emit (not implemented yet)
+//! NASM<A>       lower_runtime_calls -> lower_global_memory -> color_and_spill::<A> -> emit
 //! ```
 
 
+pub mod memory;
 pub mod runtime;
 
 
@@ -31,6 +32,7 @@ use crate::{
     },
 };
 use ir::ToIIC;
+use memory::lower_global_memory;
 use runtime::lower_runtime_calls;
 use std::collections::{BTreeSet, HashMap};
 
@@ -63,6 +65,7 @@ pub fn compile(mut funcs: Vec<FuncIr>, config: &Config) -> anyhow::Result<String
             for func in &mut funcs
             {
                 lower_runtime_calls(&mut func.chunks, &func.regs);
+                lower_global_memory(&mut func.chunks, &func.regs);
                 allocs.push(RegAllocations::new(target, func, config));
             }
 

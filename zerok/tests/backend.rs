@@ -222,7 +222,10 @@ fn nasm_scaffolding_assembles_and_links()
         .arg(&src));
 
     // Ohne -no-pie: der code muss positionsunabhängig sein, warnungen von ld wären ein fehler
-    let link = run(std::process::Command::new("gcc").arg(&obj).arg("-o").arg(&exe));
+    let link = run(std::process::Command::new("gcc")
+        .arg(&obj)
+        .arg("-o")
+        .arg(&exe));
     assert!(
         link.stderr.is_empty(),
         "ld warned:\n{}",

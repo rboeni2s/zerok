@@ -321,7 +321,10 @@ impl Display for Mem
             MemBase::Rel(label) => write!(f, "[rel {label}")?,
             MemBase::Got(label) =>
             {
-                debug_assert!(self.index.is_none() && self.disp == 0, "a got entry has no offset");
+                debug_assert!(
+                    self.index.is_none() && self.disp == 0,
+                    "a got entry has no offset"
+                );
                 return write!(f, "[rel {label} wrt ..got]");
             }
         }
@@ -474,7 +477,10 @@ mod tests
             Mem::got("ice_print").sized(Width::B64).to_string(),
             "qword [rel ice_print wrt ..got]"
         );
-        assert_eq!(Operand::Plt("ice_print".into()).to_string(), "ice_print wrt ..plt");
+        assert_eq!(
+            Operand::Plt("ice_print".into()).to_string(),
+            "ice_print wrt ..plt"
+        );
 
         let layout = FrameLayout {
             ptr_slots: 1,
