@@ -102,9 +102,10 @@ pub enum IrChunk<T, K>
         args: Vec<IrTypedReg<K>>,
     },
 
+    /// Calls `target` (the label of a function or a register holding its address) with `args`
     Call
     {
-        name: String,
+        target: T,
         args: Vec<T>,
         reg: IrTypedReg<K>,
     },

@@ -34,7 +34,7 @@ impl CfgRegs for IrChunk<EnvEntry, Kind>
             IrChunk::Bin { lhs, rhs, .. } => operands([lhs, rhs]),
             IrChunk::Una { arg, .. } => operands([arg]),
             IrChunk::Bind { val, .. } => operands([val]),
-            IrChunk::Call { args, .. } => operands(args),
+            IrChunk::Call { target, args, .. } => operands(std::iter::once(target).chain(args)),
             IrChunk::Ret { val } => operands([val]),
             IrChunk::CondJump { val, .. } => operands([val]),
             IrChunk::MemAlloc { size, .. } => operands([size]),

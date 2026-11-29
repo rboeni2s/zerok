@@ -100,9 +100,14 @@ where
             IrChunk::Bind { val, reg } => format!("    {} = {}", reg.to_iic(), val.to_iic()),
             IrChunk::Func { name, args } => format!("\ndefine {name}({}):", args.to_iic()),
             IrChunk::Ret { val } => format!("    ret {}", val.to_iic()),
-            IrChunk::Call { name, args, reg } =>
+            IrChunk::Call { target, args, reg } =>
             {
-                format!("    {} = call {name}({})", reg.to_iic(), args.to_iic())
+                format!(
+                    "    {} = call {}({})",
+                    reg.to_iic(),
+                    target.to_iic(),
+                    args.to_iic()
+                )
             }
 
             IrChunk::Label { name } => format!("{name}:"),

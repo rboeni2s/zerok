@@ -228,10 +228,10 @@ enum IicChunk
         args: Vec<IicTypedReg>,
     },
 
-    // reg = call name(arg1, arg2, arg3, ...)
+    // reg = call target(arg1, arg2, arg3, ...)
     Call
     {
-        name: syn::Expr,
+        target: IicVal,
         args: Vec<IicVal>,
         reg: IicTypedReg,
     },
@@ -538,15 +538,15 @@ fn parse_assignment(input: ParseStream) -> Result<IicChunk>
         return Ok(IicChunk::Una { op, arg, reg });
     }
 
-    // reg = call name(arg1, arg2, arg3, ...)
+    // reg = call target(arg1, arg2, arg3, ...)
     if input.peek(kw::call)
     {
         input.parse::<kw::call>()?;
 
-        let name = parse_expr_until(
+        let target = parse_val_until(
             input,
             |input| peek_trailing_parens(input, at_end),
-            "a function name",
+            "a call target",
         )?;
 
         let content;
@@ -554,7 +554,7 @@ fn parse_assignment(input: ParseStream) -> Result<IicChunk>
         let args = Punctuated::<IicVal, Token![,]>::parse_terminated(&content)?;
 
         return Ok(IicChunk::Call {
-            name,
+            target,
             args: args.into_iter().collect(),
             reg,
         });
@@ -716,10 +716,9 @@ impl ToTokens for IicChunk
                 quote!(::ir::IrChunk::Func { name: #func, args: ::std::vec![#(#args),*] })
             }
 
-            IicChunk::Call { name: func, args, reg } =>
+            IicChunk::Call { target, args, reg } =>
             {
-                let func = name(func);
-                quote!(::ir::IrChunk::Call { name: #func, args: ::std::vec![#(#args),*], reg: #reg })
+                quote!(::ir::IrChunk::Call { target: #target, args: ::std::vec![#(#args),*], reg: #reg })
             }
 
             IicChunk::Ret { val } => quote!(::ir::IrChunk::Ret { val: #val }),

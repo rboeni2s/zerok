@@ -80,12 +80,13 @@ impl<T, K> IrBuilder<T, K>
         self
     }
 
-    pub fn call(&mut self, name: impl Into<String>, args: &[T], reg: usize, kind: K) -> &mut Self
+    /// Calls `target` (the label of a function or a register holding its address)
+    pub fn call(&mut self, target: T, args: &[T], reg: usize, kind: K) -> &mut Self
     where
         T: Clone,
     {
         self.chunks.push(IrChunk::Call {
-            name: name.into(),
+            target,
             args: args.to_vec(),
             reg: Self::reg(reg, kind),
         });

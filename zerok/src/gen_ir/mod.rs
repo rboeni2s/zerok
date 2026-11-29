@@ -127,7 +127,7 @@ fn generate_entry_point(
 
     ir.func(ENTRY_POINT, &[])
         .append(prelude.build())
-        .call(ir_name, &[], result, ret)
+        .call(EnvEntry::Label(ir_name), &[], result, ret)
         .ret(EnvEntry::Register(result));
 }
 
@@ -280,19 +280,24 @@ impl<'a> GenEnv<'_, 'a>
                 // If this function is extern, call it without rt_data
                 if rt_data_reg == GbReserved::Extern as usize
                 {
-                    ir.call(ir_name, &args, self.register_of(expr), kind_of(expr));
+                    ir.call(
+                        EnvEntry::Label(ir_name),
+                        &args,
+                        self.register_of(expr),
+                        kind_of(expr),
+                    );
                 }
                 // If its not extern, try and call it with rt_data
                 else
                 {
+                    // The address is a real operand of the call, so it is live up to the call
                     let fn_addr = self.regs.next();
-                    let fn_name = format!("R{fn_addr}");
 
                     ir.append(iic_quote! {
                         R(fn_addr, Kind::Intern) = G(rt_data_reg)<0>;
                     })
                     .call(
-                        fn_name,
+                        EnvEntry::Register(fn_addr),
                         &args,
                         self.register_of(expr),
                         kind_of(expr),

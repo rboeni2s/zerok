@@ -222,7 +222,11 @@ fn rename_uses(chunk: &mut IrChunk<EnvEntry, Kind>, from: RegNum, to: RegNum)
         | IrChunk::MemAlloc { size: val, .. }
         | IrChunk::SpillStore { value: val, .. } => rename(val),
 
-        IrChunk::Call { args, .. } => args.iter_mut().for_each(rename),
+        IrChunk::Call { target, args, .. } =>
+        {
+            rename(target);
+            args.iter_mut().for_each(rename);
+        }
 
         IrChunk::MemRead { base, offset, .. } =>
         {

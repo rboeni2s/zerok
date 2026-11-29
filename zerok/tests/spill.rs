@@ -429,7 +429,7 @@ fn interference_classes()
             reg: trk(4, Kind::F64),
         },
         IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: vec![r(3), r(4), r(2)],
             reg: trk(5, Kind::I64),
         },
@@ -621,7 +621,7 @@ fn interference_classes_by_arch()
             args: vec![trk(1, Kind::I64), trk(2, Kind::F64)],
         },
         IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: vec![r(1), r(2)],
             reg: trk(3, Kind::I64),
         },
@@ -847,7 +847,7 @@ fn convention_call()
             args: vec![tr(1)],
         },
         IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: vec![r(1)],
             reg: tr(2),
         },
@@ -874,7 +874,7 @@ fn convention_call()
             reg: tr(257),
         },
         IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: vec![r(257)],
             reg: tr(258),
         },
@@ -929,7 +929,7 @@ fn convention_call_literal_args()
             args: vec![trk(1, Kind::F64)],
         },
         IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: vec![
                 EnvEntry::Atom(Atom::Int(1)),
                 EnvEntry::Atom(Atom::Float(2.0)),
@@ -956,7 +956,7 @@ fn convention_call_literal_args()
                 reg: trk(259, Kind::F64),
             },
             IrChunk::Call {
-                name: "g".into(),
+                target: EnvEntry::Label("g".into()),
                 args: vec![r(257), r(258), r(259)],
                 reg: trk(260, Kind::F64),
             },
@@ -988,7 +988,7 @@ fn precolor_without_copies_panics()
             args: vec![tr(1)],
         },
         IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: vec![EnvEntry::Atom(Atom::Int(0)), r(1)],
             reg: tr(2),
         },
@@ -1035,7 +1035,7 @@ fn convention_swapped_args()
             args: vec![tr(1), tr(2)],
         },
         IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: vec![r(2), r(1)],
             reg: tr(3),
         },
@@ -1311,7 +1311,7 @@ fn check_allocatable_bound()
             args: (0..n).map(|i| trk(256 + i, Kind::F64)).collect(),
         }];
         chunks.push(IrChunk::Call {
-            name: "g".into(),
+            target: EnvEntry::Label("g".into()),
             args: (0..n).map(|i| r(256 + i)).collect(),
             reg: tr(1000),
         });
@@ -1345,5 +1345,63 @@ fn color_and_spill_inserts_empty_frame()
             .filter(|c| matches!(c, IrChunk::Frame { .. }))
             .count(),
         1
+    );
+}
+
+
+/// f(R1): R2 = <adresse von g>; R3 = call R2(R1); return R3
+/// -- das ziel eines indirekten calls ist ein operand: es lebt bis zum call und darf sich kein
+/// register mit den argumenten teilen
+#[test]
+fn indirect_call_target_is_live()
+{
+    let call = IrChunk::Call {
+        target: r(2),
+        args: vec![r(1)],
+        reg: tr(3),
+    };
+    assert_eq!(call.cfg_use(), regs(&[2, 1]));
+
+    let mut chunks = vec![
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![tr(1)],
+        },
+        IrChunk::Bind {
+            val: EnvEntry::Label("g".into()),
+            reg: trk(2, Kind::Intern),
+        },
+        call,
+        IrChunk::Ret { val: r(3) },
+    ];
+
+    let regs = counter_after(&chunks);
+    let (graph, _) = color_and_spill::<SysV64>(&mut chunks, &regs);
+    assert_valid_coloring::<GprNode>(&graph);
+
+    // Das argument liegt beim call in rdi, das ziel also woanders
+    let IrChunk::Call {
+        target: EnvEntry::Register(target),
+        args,
+        ..
+    } = chunks
+        .iter()
+        .find(|c| matches!(c, IrChunk::Call { .. }))
+        .unwrap()
+    else
+    {
+        panic!("the target must stay a register")
+    };
+
+    let EnvEntry::Register(arg) = args[0]
+    else
+    {
+        panic!("arguments are copied into registers")
+    };
+
+    assert_eq!(color_of::<GprNode>(&graph, arg), pinned_gpr(SysV64Gpr::Rdi));
+    assert_ne!(
+        color_of::<GprNode>(&graph, *target).color(),
+        SysV64Gpr::color_of(SysV64Gpr::Rdi)
     );
 }
