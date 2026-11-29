@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 //! A text buffer for NASM source, so every line is formatted the same way
 //!
 //! ```text

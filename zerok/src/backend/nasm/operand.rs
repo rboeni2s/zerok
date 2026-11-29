@@ -1,3 +1,5 @@
+#![allow(unused)]
+
 //! Operands of x86-64 instructions in NASM syntax
 //!
 //! ```text
