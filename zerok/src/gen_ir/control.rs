@@ -1,8 +1,4 @@
-use super::{
-    GenEnv,
-    kind_of,
-    labels::LoopPart,
-};
+use super::{GenEnv, kind_of, labels::LoopPart};
 use crate::{
     ExprAst,
     annotator::{Effect, EnvEntry, Kind},

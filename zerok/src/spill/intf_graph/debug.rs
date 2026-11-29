@@ -72,7 +72,7 @@ fn get_debug_dir() -> Result<PathBuf>
 
 pub fn get_fn_name_or<'a>(chunks: &'a [IrChunk<EnvEntry, Kind>], or: &'a str) -> &'a str
 {
-    match chunks.get(0)
+    match chunks.first()
     {
         Some(IrChunk::Func { name, .. }) => name,
         _ => or,

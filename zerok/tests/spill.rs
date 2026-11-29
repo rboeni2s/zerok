@@ -4,9 +4,9 @@ use ir::{IrChunk, IrOp, IrReg, IrTypedReg};
 use std::collections::{BTreeSet, HashMap};
 use zerok::annotator::{EnvEntry, Kind};
 use zerok::parser::atom::Atom;
-use zerok::spill::cfg::{CfgRegs, cfg_successors, split_functions};
 use zerok::spill::arch::target::{SysV64, SysV64Gpr, SysV64Xmm};
 use zerok::spill::arch::{Arch, EmptyFile, ParamLoc, RegFile};
+use zerok::spill::cfg::{CfgRegs, cfg_successors, split_functions};
 use zerok::spill::convention::insert_convention_copies;
 use zerok::spill::intf_graph::{precolor, register_classes};
 use zerok::spill::reg_helper::counter_after;
@@ -443,7 +443,11 @@ fn interference_classes()
 
     // Die float register R2 und R4 leben gleichzeitig und interferieren
     let float_neighbours = |reg| {
-        virt(neighbours::<FloatNode>(&graph, v(reg), IntfEdge::Interferes))
+        virt(neighbours::<FloatNode>(
+            &graph,
+            v(reg),
+            IntfEdge::Interferes,
+        ))
     };
     assert_eq!(float_neighbours(2), set(&[4]));
     assert_eq!(float_neighbours(4), set(&[2]));
@@ -791,7 +795,11 @@ fn convention_func_params()
 
     // Register parameter werden durch frische register ersetzt (ab 256, siehe `RegCounter`) und danach kopiert,
     // stack parameter bleiben wie sie sind
-    let mut args = vec![trk(256, Kind::I64), trk(257, Kind::F64), trk(258, Kind::I64)];
+    let mut args = vec![
+        trk(256, Kind::I64),
+        trk(257, Kind::F64),
+        trk(258, Kind::I64),
+    ];
     args.extend((259..=262).map(tr));
     args.extend([tr(8), tr(9)]);
 
@@ -820,7 +828,10 @@ fn convention_func_params()
     let graph = precolored_graph_of(&chunks);
 
     assert_eq!(color_of::<GprNode>(&graph, 256), pinned_gpr(SysV64Gpr::Rdi));
-    assert_eq!(color_of::<FloatNode>(&graph, 257), pinned_xmm(SysV64Xmm::Xmm0));
+    assert_eq!(
+        color_of::<FloatNode>(&graph, 257),
+        pinned_xmm(SysV64Xmm::Xmm0)
+    );
     assert_eq!(color_of::<GprNode>(&graph, 258), pinned_gpr(SysV64Gpr::Rsi));
     assert_eq!(color_of::<GprNode>(&graph, 262), pinned_gpr(SysV64Gpr::R9));
 
@@ -899,8 +910,14 @@ fn convention_call()
     let graph = precolored_graph_of(&chunks);
 
     // Clobber: R1 interferiert mit allen caller-saved und mit keinem callee-saved register
-    let caller_saved = SysV64Gpr::CALLER_SAVED.iter().map(|&reg| gpr(reg)).collect();
-    assert_eq!(phys_partners::<GprNode>(&graph, 1, IntfEdge::Interferes), caller_saved);
+    let caller_saved = SysV64Gpr::CALLER_SAVED
+        .iter()
+        .map(|&reg| gpr(reg))
+        .collect();
+    assert_eq!(
+        phys_partners::<GprNode>(&graph, 1, IntfEdge::Interferes),
+        caller_saved
+    );
 
     // Das ergebnis wird vom call selbst geschrieben, lebt also nicht über ihn hinweg
     assert!(phys_partners::<GprNode>(&graph, 258, IntfEdge::Interferes).is_empty());
@@ -966,14 +983,29 @@ fn convention_call_literal_args()
     let graph = precolored_graph_of(&chunks);
 
     // R1 ist parameter von f (xmm0) und das zweite float argument von g (xmm1)
-    assert_eq!(color_of::<FloatNode>(&graph, 256), pinned_xmm(SysV64Xmm::Xmm0));
+    assert_eq!(
+        color_of::<FloatNode>(&graph, 256),
+        pinned_xmm(SysV64Xmm::Xmm0)
+    );
     assert_eq!(color_of::<GprNode>(&graph, 257), pinned_gpr(SysV64Gpr::Rdi));
-    assert_eq!(color_of::<FloatNode>(&graph, 258), pinned_xmm(SysV64Xmm::Xmm0));
-    assert_eq!(color_of::<FloatNode>(&graph, 259), pinned_xmm(SysV64Xmm::Xmm1));
+    assert_eq!(
+        color_of::<FloatNode>(&graph, 258),
+        pinned_xmm(SysV64Xmm::Xmm0)
+    );
+    assert_eq!(
+        color_of::<FloatNode>(&graph, 259),
+        pinned_xmm(SysV64Xmm::Xmm1)
+    );
 
     // Float ergebnis und rückgabewert liegen in xmm0
-    assert_eq!(color_of::<FloatNode>(&graph, 260), pinned_xmm(SysV64Xmm::Xmm0));
-    assert_eq!(color_of::<FloatNode>(&graph, 261), pinned_xmm(SysV64Xmm::Xmm0));
+    assert_eq!(
+        color_of::<FloatNode>(&graph, 260),
+        pinned_xmm(SysV64Xmm::Xmm0)
+    );
+    assert_eq!(
+        color_of::<FloatNode>(&graph, 261),
+        pinned_xmm(SysV64Xmm::Xmm0)
+    );
 }
 
 
@@ -1099,8 +1131,8 @@ fn convention_swapped_args()
 // ---------------------------------------------------------------------------------------------
 
 use ir::Slot;
-use zerok::spill::spill_code::insert_spill_code;
 use zerok::config::Config;
+use zerok::spill::spill_code::insert_spill_code;
 use zerok::spill::{FrameLayout, check_allocatable, color_and_spill};
 
 
