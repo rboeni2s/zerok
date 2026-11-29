@@ -202,8 +202,28 @@ gespillt. Die Kopien werden im Graphen zu Move-Kanten, über die die Färbung (u
 Coalescing) den Move oft ganz wegfallen lässt. Bleibt er stehen, ist der Code trotzdem korrekt.
 Parameter und Argumente auf dem Stack werden noch nicht behandelt.
 
-Befehle mit festen Registern (x86 `idiv` → `rax`/`rdx`, Shift → `cl`) kommen später über eine
-zusätzliche Methode mit leerer Default-Implementierung dazu.
+### Befehle, die Maschinenregister überschreiben
+
+`Arch::clobbers(chunk)` (leere Default-Implementierung) liefert die Maschinenregister, die ein Befehl
+außer seinem Ergebnis überschreibt. `precolor` verbindet jedes Register, das über den Befehl lebt
+(`out[n] \ def[n]`), mit einer Interferes-Kante zu diesen Registern, genauso wie bei den
+caller-saved Registern eines Calls. Die Clobbers von Calls fügt `precolor` selbst hinzu, sie gehören
+nicht in `clobbers`.
+
+SysV64: Eine ganzzahlige Division überschreibt `rax` und `rdx`. Der Emitter erzeugt dafür:
+
+```nasm
+mov  r11, c          ; nur, wenn c ein Literal ist oder in rax/rdx liegt (SCRATCH)
+mov  rax, b          ; entfällt, wenn b schon in rax liegt
+cqo                  ; i32: cdq · unsigned: xor edx, edx
+idiv c | r11         ; unsigned: div
+mov  a, rax          ; entfällt, wenn a in rax liegt
+```
+
+Der Divisor braucht deshalb keine Einschränkung im Allokator. Offen ist noch, was bei `x / 0` und
+`MIN / -1` passieren soll: `idiv` löst dort einen Trap aus (`SIGFPE`).
+
+Shifts (`cl`) kommen auf dieselbe Weise dazu, sobald es sie im IR gibt.
 
 ## 5. Architekturen mit geteilten oder anderen Registerdateien
 

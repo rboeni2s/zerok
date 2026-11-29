@@ -29,27 +29,45 @@ pub fn precolor<A: Arch>(graph: &mut IntfGraph, liveness: &Liveness)
             pin(graph, reg, class, color);
         }
 
-        // Function calls can overwrite caller saved register. Every register that is still
-        // live after the call can therefore not be a caller saved register...
-        if matches!(chunk, IrChunk::Call { .. })
-        {
-            let defs = chunk.cfg_def();
-            for &x in liveness.live_out[n].iter().filter(|x| !defs.contains(x))
-            {
-                let Some(&class) = classes.get(&x)
-                else
-                {
-                    continue;
-                };
+        // Machine registers this instruction overwrites besides its result:
+        // the caller saved registers of a call and the clobbers of the architecture (e.g. a division)
+        let is_call = matches!(chunk, IrChunk::Call { .. });
+        let clobbers = A::clobbers(chunk);
 
-                // Create a interferes edge between the (live) register and all of the
-                // physical, caller saved registers to prevent it being colored in a caller saved color
-                for color in caller_saved_colors::<A>(class)
-                {
-                    graph
-                        .any_link(NodeId::Virt(x), IntfEdge::Interferes)
-                        .add(&NodeId::Phys(class, color));
-                }
+        if !is_call && clobbers.is_empty()
+        {
+            continue;
+        }
+
+        // Every register that is still live after the instruction can therefore not be colored in
+        // a clobbered register...
+        let defs = chunk.cfg_def();
+        for &x in liveness.live_out[n].iter().filter(|x| !defs.contains(x))
+        {
+            let Some(&class) = classes.get(&x)
+            else
+            {
+                continue;
+            };
+
+            let mut colors: Vec<Color> = clobbers
+                .iter()
+                .filter(|&&(c, _)| c == class)
+                .map(|&(_, color)| color)
+                .collect();
+
+            if is_call
+            {
+                colors.extend(caller_saved_colors::<A>(class));
+            }
+
+            // Create a interferes edge between the (live) register and all of the clobbered
+            // physical registers to prevent it being colored in one of their colors
+            for color in colors
+            {
+                graph
+                    .any_link(NodeId::Virt(x), IntfEdge::Interferes)
+                    .add(&NodeId::Phys(class, color));
             }
         }
     }

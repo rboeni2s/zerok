@@ -1438,3 +1438,76 @@ fn indirect_call_target_is_live()
         SysV64Gpr::color_of(SysV64Gpr::Rdi)
     );
 }
+
+
+/// f(R1: kind, R2: kind): R3 = R1 / R2; R4 = R3 + R1; return R4 -- R1 lebt über die division
+fn div_chunks(kind: Kind) -> Vec<IrChunk<EnvEntry, Kind>>
+{
+    vec![
+        IrChunk::Func {
+            name: "f".into(),
+            args: vec![trk(1, kind), trk(2, kind)],
+        },
+        IrChunk::Bin {
+            op: IrOp::Div,
+            lhs: r(1),
+            rhs: r(2),
+            reg: trk(3, kind),
+        },
+        IrChunk::Bin {
+            op: IrOp::Add,
+            lhs: r(3),
+            rhs: r(1),
+            reg: trk(4, kind),
+        },
+        IrChunk::Ret { val: r(4) },
+    ]
+}
+
+
+/// Eine ganzzahlige division überschreibt rax und rdx, egal welche breite oder welches vorzeichen
+#[test]
+fn int_div_clobbers_rax_rdx()
+{
+    for kind in [Kind::I64, Kind::I32, Kind::U32, Kind::U64]
+    {
+        let graph = precolored_graph_of(&lowered(div_chunks(kind)));
+
+        // R1 lebt über die division, darf also weder in rax noch in rdx liegen
+        assert_eq!(
+            phys_partners::<GprNode>(&graph, 1, IntfEdge::Interferes),
+            BTreeSet::from([gpr(SysV64Gpr::Rax), gpr(SysV64Gpr::Rdx)]),
+            "{kind:?}"
+        );
+
+        // Das ergebnis und der divisor (stirbt an der division) sind frei
+        assert!(phys_partners::<GprNode>(&graph, 3, IntfEdge::Interferes).is_empty());
+        assert!(phys_partners::<GprNode>(&graph, 2, IntfEdge::Interferes).is_empty());
+    }
+}
+
+
+/// divsd hat keine festen register
+#[test]
+fn float_div_has_no_clobbers()
+{
+    let graph = precolored_graph_of(&lowered(div_chunks(Kind::F64)));
+    assert!(phys_partners::<FloatNode>(&graph, 1, IntfEdge::Interferes).is_empty());
+}
+
+
+/// Nach der färbung liegt R1 nicht in rax oder rdx
+#[test]
+fn int_div_coloring_avoids_rax_rdx()
+{
+    let mut chunks = div_chunks(Kind::I64);
+    let regs = counter_after(&chunks);
+    let (graph, _) = color_and_spill::<SysV64>(&mut chunks, &regs, &Config::default());
+    assert_valid_coloring::<GprNode>(&graph);
+
+    let r1 = color_of::<GprNode>(&graph, 1).color();
+    for clobbered in [SysV64Gpr::Rax, SysV64Gpr::Rdx]
+    {
+        assert_ne!(r1, SysV64Gpr::color_of(clobbered));
+    }
+}

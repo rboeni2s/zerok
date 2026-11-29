@@ -12,9 +12,10 @@ pub mod target
 
 
 use crate::{
-    annotator::Kind,
+    annotator::{EnvEntry, Kind},
     spill::{Color, RegClass},
 };
+use ir::IrChunk;
 
 
 /// Describes a register file (Register-Satz)
@@ -111,4 +112,14 @@ pub trait Arch
 
     /// Returns a vector if function parameter locations given a slice of parameter classes
     fn param_loc(params: &[RegClass]) -> Vec<ParamLoc>;
+
+    /// The machine registers `chunk` overwrites in addition to its result, e.g. `rax` and `rdx`
+    /// of a division on x86. No register that is live across `chunk` may be colored in them.
+    ///
+    /// The clobbers of calls (`RegFile::CALLER_SAVED`) are added by `precolor` itself and are
+    /// not listed here.
+    fn clobbers(_chunk: &IrChunk<EnvEntry, Kind>) -> Vec<(RegClass, Color)>
+    {
+        Vec::new()
+    }
 }

@@ -22,6 +22,7 @@
 
 
 use crate::spill::arch::*;
+use ir::IrOp;
 
 
 /// System V AMD64 ABI
@@ -58,6 +59,27 @@ impl Arch for SysV64
 {
     type Gpr = SysV64Gpr;
     type Float = SysV64Xmm;
+
+    /// An integer division (`idiv`/`div`) takes the dividend in `rax`, extends it into `rdx`
+    /// (`cqo`/`cdq`, or `xor edx, edx` for unsigned) and leaves the quotient in `rax` and the
+    /// remainder in `rdx`. The divisor is moved to the scratch register by the emitter if it is
+    /// a literal or lives in `rax`/`rdx`, so it needs no constraint here.
+    fn clobbers(chunk: &IrChunk<EnvEntry, Kind>) -> Vec<(RegClass, Color)>
+    {
+        let gpr = |reg| {
+            let color = SysV64Gpr::color_of(reg).expect("rax and rdx must be useable");
+            (RegClass::Gpr, color)
+        };
+
+        match chunk
+        {
+            IrChunk::Bin {
+                op: IrOp::Div, reg, ..
+            } if reg.kind.is_int() => vec![gpr(SysV64Gpr::Rax), gpr(SysV64Gpr::Rdx)],
+
+            _ => Vec::new(),
+        }
+    }
 
     fn class_of(kind: Kind) -> Option<RegClass>
     {
