@@ -69,7 +69,7 @@ impl<'a> GenEnv<'_, 'a>
 
         for (index, c) in chars.into_iter().enumerate()
         {
-            ir.write(result_reg, Kind::Char, c.to_ir_val(), index.to_ir_val());
+            ir.write(result_reg, result_kind, c.to_ir_val(), index.to_ir_val());
         }
     }
 
@@ -88,11 +88,10 @@ impl<'a> GenEnv<'_, 'a>
 
         for (index, item) in items.iter().enumerate()
         {
-            let kind = kind_of(item);
             let item = self.generate_operand(item, ir);
 
-            // Write the value to the vector
-            ir.write(result_reg, kind, item, index.to_ir_val());
+            // Write the value to the vector. The base of a write always has the kind of the vector
+            ir.write(result_reg, result_kind, item, index.to_ir_val());
         }
     }
 }

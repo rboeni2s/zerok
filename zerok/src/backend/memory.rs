@@ -7,6 +7,8 @@
 //! So bases in global registers are copied into fresh (`R`) registers before the register
 //! allocation, which then finds a machine register for them. The same holds for the result of a
 //! `MemRead` into a global register: it is read into a fresh register and then copied.
+//! A global offset is copied as well, so the emitter only needs its scratch register for the
+//! written value.
 //!
 //! ```text
 //! G256: &intern[0] = zk_main      R9: &intern = G256
@@ -17,10 +19,13 @@
 //!
 //! G257: i64 = R3[0]               R9: i64 = R3[0]
 //!                                 G257: i64 = R9
+//!
+//! R4: &i64[G258] = R3             R9: i64 = G258
+//!                                 R4: &i64[R9] = R3
 //! ```
 //!
-//! Afterwards the base of every memory access is a `R` register and the result of every
-//! `MemRead` is a `R` register.
+//! Afterwards the base of every memory access is a `R` register, its offset is an immediate or a
+//! `R` register and the result of every `MemRead` is a `R` register.
 
 use crate::{
     annotator::{EnvEntry, Kind},
@@ -41,21 +46,31 @@ pub fn lower_global_memory(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
         {
             IrChunk::MemWrite {
                 value,
-                base:
-                    IrTypedReg {
-                        reg: IrReg::G(global),
-                        kind,
-                    },
+                base,
                 offset,
             } =>
             {
-                let base = fresh(regs, address_kind(kind));
-                out.push(copy_of_global(global, base));
+                let base = match base.reg
+                {
+                    IrReg::G(global) =>
+                    {
+                        let fresh = fresh(regs, address_kind(base.kind));
+                        out.push(copy_of_global(global, fresh));
 
+                        // The kind of the base is kept, it is part of the written ir
+                        IrTypedReg {
+                            kind: base.kind,
+                            ..fresh
+                        }
+                    }
+
+                    IrReg::R(_) => base,
+                };
+
+                let offset = lower_global_offset(offset, regs, &mut out);
                 out.push(IrChunk::MemWrite {
                     value,
-                    // The kind of the base is kept, it is part of the written ir
-                    base: IrTypedReg { kind, ..base },
+                    base,
                     offset,
                 });
             }
@@ -73,6 +88,8 @@ pub fn lower_global_memory(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
 
                     base => base,
                 };
+
+                let offset = lower_global_offset(offset, regs, &mut out);
 
                 match reg.reg
                 {
@@ -99,6 +116,30 @@ pub fn lower_global_memory(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
     }
 
     *chunks = out;
+}
+
+
+/// Copies the offset `offset` into a fresh register, if it is a global.
+///
+/// Globals are always 64 bit in memory (`resq 1`) and a 32 bit value has the upper half zeroed,
+/// so the index can be read as `i64`
+fn lower_global_offset(
+    offset: EnvEntry,
+    regs: &RegCounter,
+    out: &mut Vec<IrChunk<EnvEntry, Kind>>,
+) -> EnvEntry
+{
+    match offset
+    {
+        EnvEntry::Global(global) =>
+        {
+            let tmp = fresh(regs, Kind::I64);
+            out.push(copy_of_global(global, tmp));
+            register_of(tmp)
+        }
+
+        offset => offset,
+    }
 }
 
 
@@ -236,6 +277,50 @@ mod tests
                 IrChunk::Bind {
                     val: EnvEntry::Register(301),
                     reg: typed(IrReg::G(257), Kind::I64),
+                },
+            ]
+        );
+    }
+
+    /// Ein globaler offset landet in einem frischen register, bei write und read
+    #[test]
+    fn global_offsets_are_copied()
+    {
+        let vec_i64 = Kind::I64.referenced();
+        let mut chunks = vec![
+            IrChunk::MemWrite {
+                value: EnvEntry::Register(3),
+                base: typed(IrReg::R(4), vec_i64),
+                offset: EnvEntry::Global(258),
+            },
+            IrChunk::MemRead {
+                reg: typed(IrReg::R(5), Kind::I64),
+                base: EnvEntry::Register(4),
+                offset: EnvEntry::Global(258),
+            },
+        ];
+        lower_global_memory(&mut chunks, &RegCounter::starting_at(300));
+
+        assert_eq!(
+            chunks,
+            vec![
+                IrChunk::Bind {
+                    val: EnvEntry::Global(258),
+                    reg: typed(IrReg::R(300), Kind::I64),
+                },
+                IrChunk::MemWrite {
+                    value: EnvEntry::Register(3),
+                    base: typed(IrReg::R(4), vec_i64),
+                    offset: EnvEntry::Register(300),
+                },
+                IrChunk::Bind {
+                    val: EnvEntry::Global(258),
+                    reg: typed(IrReg::R(301), Kind::I64),
+                },
+                IrChunk::MemRead {
+                    reg: typed(IrReg::R(5), Kind::I64),
+                    base: EnvEntry::Register(4),
+                    offset: EnvEntry::Register(301),
                 },
             ]
         );

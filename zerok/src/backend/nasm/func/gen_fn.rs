@@ -2,11 +2,11 @@ use crate::{
     annotator::{EnvEntry, Kind},
     backend::nasm::{
         X86Arch,
-        func::{Dst, FuncEmitter, Src},
-        operand::{Operand, Width},
+        func::{Dst, FuncEmitter},
+        operand::Width,
     },
 };
-use anyhow::Result;
+use anyhow::{Result, bail};
 use ir::IrTypedReg;
 
 
@@ -38,53 +38,46 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 }
             }
 
-            Dst::Mem(mem) =>
-            {
-                let width = Width::of(reg.kind).expect("reg has a size");
-
-                match src
-                {
-                    // Special Case: Src is a register and needs no conversion
-                    Src::Reg(src_reg) if kind == reg.kind => self.emit_store(mem, src_reg, width),
-
-                    // Special Case: Src is a immediate value and fits 4 bytes
-                    Src::Imm(imm) if kind == reg.kind && Operand::Imm(imm).fits_imm32() =>
-                    {
-                        self.asm
-                            .ins("mov", &[mem.sized(width).into(), Operand::Imm(imm)]);
-                    }
-
-                    // Else: load/convert the value into the scratch register
-                    // and then load the scratch register into the memory location
-                    src =>
-                    {
-                        let scratch = super::scratch_reg::<A>(reg.kind);
-
-                        if kind == reg.kind
-                        {
-                            self.emit_load_into(scratch, src, reg.kind)?;
-                        }
-                        else
-                        {
-                            self.emit_convert_into(scratch, reg.kind, src, kind)?;
-                        }
-
-                        self.emit_store(mem, scratch, width);
-                    }
-                }
-            }
+            Dst::Mem(mem) => self.emit_store_value(mem, src, kind, reg.kind)?,
         }
 
         Ok(())
     }
 
+    /// Emits asm for `base[offset] = value`. Every element is 8 byte wide, the base points to
+    /// element 0 (see `docs/runtime.md`):
+    ///
+    /// ```text
+    /// R1: &i64[2] = R3        mov     [rbx + 16], rax
+    /// R1: &i32[R2] = 7        mov     dword [rbx + rcx*8], 7
+    /// R1: &intern[0] = zk_f   lea     r11, [rel zk_f]
+    ///                         mov     [rbx], r11
+    /// ```
+    ///
+    /// After `lower_global_memory` the base is a `R` register and the offset an immediate or a
+    /// `R` register, so only the value may need the scratch register.
     pub(super) fn emit_mem_write(
-        &self,
+        &mut self,
         value: &EnvEntry,
         base: IrTypedReg<Kind>,
         offset: &EnvEntry,
     ) -> Result<()>
     {
-        todo!()
+        let elem = match base.kind
+        {
+            Kind::Ref(elem) => *elem,
+            kind => bail!("the base of a memory write has to be a reference, not {kind:?}"),
+        };
+
+        // Nothing is stored for values without a width (none)
+        if Width::of(elem).is_none()
+        {
+            return Ok(());
+        }
+
+        let mem = self.element(base, offset)?;
+        let (src, kind) = self.src(value, elem)?;
+
+        self.emit_store_value(mem, src, kind, elem)
     }
 }
