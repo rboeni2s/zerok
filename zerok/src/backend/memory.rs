@@ -176,9 +176,12 @@ fn register_of(reg: IrTypedReg<Kind>) -> EnvEntry
 
 /// The kind of a register holding the base address of a `MemWrite`, whose base has `kind`.
 ///
-/// The ir is not consistent here: some writes carry the kind of the vector (a reference), some
-/// the kind of the written element. A base address always lives in a general purpose register,
-/// so element kinds (e.g. `f64`) are replaced by [`Kind::Intern`].
+/// The ir generation always writes the kind of the vector (a reference) as the kind of the base,
+/// the NASM emitter derives the kind of the element from it and rejects other kinds.
+///
+/// A base address always lives in a general purpose register, so should a base still carry an
+/// element kind (e.g. `f64`), the copy gets [`Kind::Intern`] instead. That way it does not end up
+/// in a float register before the emitter can report the actual error.
 fn address_kind(kind: Kind) -> Kind
 {
     match kind.is_heap_ref()

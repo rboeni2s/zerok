@@ -149,8 +149,43 @@ fn nasm() -> Config
 #[test]
 fn nasm_rejects_unsupported_instructions()
 {
-    let err = compile(func_with_alloc(), &nasm()).unwrap_err();
+    let funcs = vec![FuncIr {
+        chunks: vec![
+            IrChunk::Func {
+                name: "f".into(),
+                args: vec![],
+            },
+            IrChunk::Jump {
+                name: "zkl_f_0".into(),
+            },
+            IrChunk::Label {
+                name: "zkl_f_0".into(),
+            },
+            IrChunk::Ret { val: r(0) },
+        ],
+        regs: RegCounter::starting_at(256),
+    }];
+
+    let err = compile(funcs, &nasm()).unwrap_err();
     assert!(err.to_string().contains("not supported"), "{err}");
+}
+
+
+/// mk[] wird ein aufruf der runtime über die plt, die argumente liegen in rdi und rsi
+#[test]
+fn nasm_calls_the_runtime_for_mem_alloc()
+{
+    let asm = compile(func_with_alloc(), &nasm()).unwrap();
+
+    let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+    let call = lines
+        .iter()
+        .position(|line| *line == format!("call    {ALLOC} wrt ..plt"))
+        .unwrap_or_else(|| panic!("no call of the runtime:\n{asm}"));
+
+    assert!(lines[..call].contains(&"mov     edi, 2"), "{asm}");
+    assert!(lines[..call].contains(&"mov     esi, 0"), "{asm}");
+    assert!(lines.contains(&format!("extern {ALLOC}").as_str()), "{asm}");
 }
 
 
@@ -240,8 +275,9 @@ fn nasm_scaffolding_assembles_and_links()
 }
 
 
-/// Alle beispiele laufen durch den nativen pfad (lowering und registervergabe), bis zur ersten
-/// instruktion, die der emitter noch nicht kann
+/// Alle beispiele laufen durch den nativen pfad (lowering, registervergabe und emitter). Ein
+/// beispiel wird entweder ganz übersetzt oder scheitert sauber an der ersten instruktion, die
+/// der emitter noch nicht kann
 #[test]
 fn nasm_pipeline_runs_on_examples()
 {
@@ -271,9 +307,12 @@ fn nasm_pipeline_runs_on_examples()
         let mut program = parser::parse_prog::<Option<Annotation>>(&source, &name).unwrap();
         program.annotate(&env).unwrap();
 
+        // Noch kann der emitter nicht alles: dann muss es aber ein sauberer fehler sein
         let funcs = generate_ir(&program, &env);
-        let err = compile(funcs, &config).unwrap_err();
-        assert!(err.to_string().contains("not supported"), "{name}: {err}");
+        if let Err(err) = compile(funcs, &config)
+        {
+            assert!(err.to_string().contains("not supported"), "{name}: {err}");
+        }
         count += 1;
     }
 

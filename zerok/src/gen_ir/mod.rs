@@ -149,13 +149,10 @@ impl<'a> GenEnv<'_, 'a>
 
                 match self.env.get_unchecked(annotation.cell)
                 {
-                    EnvEntry::Register(reg) =>
-                    {
-                        IrTypedReg {
-                            reg: IrReg::R(reg),
-                            kind: annotation.kind,
-                        }
-                    }
+                    EnvEntry::Register(reg) => IrTypedReg {
+                        reg: IrReg::R(reg),
+                        kind: annotation.kind,
+                    },
                     EnvEntry::Atom(_) | EnvEntry::Global(_) | EnvEntry::Label(_) =>
                     {
                         unreachable!("Parameters are always stored in R registers")

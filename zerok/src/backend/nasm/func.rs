@@ -160,6 +160,8 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                     base,
                     offset,
                 } => self.emit_mem_write(value, *base, offset)?,
+                IrChunk::MemRead { reg, base, offset } => self.emit_mem_read(reg, base, offset)?,
+                IrChunk::Call { target, args, reg } => self.emit_call(target, args, reg)?,
 
                 IrChunk::Label { name } =>
                 {
@@ -487,16 +489,14 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
     }
 
     /// The memory operand of the element `base[offset]`: `[base + 8*offset]`
-    fn element(&self, base: IrTypedReg<Kind>, offset: &EnvEntry) -> Result<Mem>
+    ///
+    /// `base` is the `R` register holding the address (after `lower_global_memory`)
+    fn element(&self, base: RegNum, offset: &EnvEntry) -> Result<Mem>
     {
-        let base = match base.get_r_reg_of().map(|reg| self.reg(reg)).transpose()?
+        let base = match self.reg(base)?
         {
-            Some(Reg::Gpr(base)) => base,
-            Some(Reg::Xmm(base)) => bail!("the base address is in the float register {base:?}"),
-            None =>
-            {
-                bail!("the base of a memory access has to be a R register (lower_global_memory)")
-            }
+            Reg::Gpr(base) => base,
+            Reg::Xmm(base) => bail!("the base address is in the float register {base:?}"),
         };
 
         let mem = match self.src(offset, Kind::I64)?
@@ -842,21 +842,23 @@ mod tests
     /// Emits `zk_f(R1: &T, R2: i64, R3: i64, R4: f64)` followed by `chunks` and returns the
     /// lines without the label and comments.
     /// R1 -> rbx, R2 -> rcx, R3 -> rax, R4 -> xmm0
-    fn emit_body(base_kind: Kind, chunks: Vec<IrChunk<EnvEntry, Kind>>) -> Vec<String>
+    /// Emits `zk_f(params)` followed by `chunks` and returns the lines without the label and
+    /// comments. `params` and `others` are the colors of the registers
+    fn emit_with(
+        params: &[(usize, Kind, (RegClass, Color))],
+        others: &[(usize, (RegClass, Color))],
+        chunks: Vec<IrChunk<EnvEntry, Kind>>,
+    ) -> Result<Vec<String>>
     {
-        let typed = |reg, kind| IrTypedReg {
-            reg: IrReg::R(reg),
-            kind,
-        };
-
         let mut all = vec![IrChunk::Func {
             name: "zk_f".into(),
-            args: vec![
-                typed(1, base_kind),
-                typed(2, Kind::I64),
-                typed(3, Kind::I64),
-                typed(4, Kind::F64),
-            ],
+            args: params
+                .iter()
+                .map(|&(reg, kind, _)| IrTypedReg {
+                    reg: IrReg::R(reg),
+                    kind,
+                })
+                .collect(),
         }];
         all.extend(chunks);
 
@@ -865,33 +867,50 @@ mod tests
             regs: RegCounter::default(),
         };
 
-        let xmm0 = (
-            RegClass::Float,
-            SysV64Xmm::color_of(SysV64Xmm::Xmm0).unwrap(),
-        );
         let allocs = RegAllocations {
-            colors: HashMap::from([
-                (RegNum(1), gpr(SysV64Gpr::Rbx)),
-                (RegNum(2), gpr(SysV64Gpr::Rcx)),
-                (RegNum(3), gpr(SysV64Gpr::Rax)),
-                (RegNum(4), xmm0),
-            ]),
+            colors: params
+                .iter()
+                .map(|&(reg, _, color)| (reg, color))
+                .chain(others.iter().copied())
+                .map(|(reg, color)| (RegNum(reg), color))
+                .collect(),
             layout: FrameLayout::default(),
             callee_saved: vec![],
         };
 
         let symbols = Symbols::collect([&func]);
         let mut asm = Asm::default();
-        FuncEmitter::<SysV64>::new(&func, &allocs, &symbols, &mut asm)
-            .emit()
-            .unwrap();
+        FuncEmitter::<SysV64>::new(&func, &allocs, &symbols, &mut asm).emit()?;
 
-        asm.finish()
+        Ok(asm
+            .finish()
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with(';') && *line != "zk_f:")
             .map(String::from)
-            .collect()
+            .collect())
+    }
+
+    fn xmm(reg: SysV64Xmm) -> (RegClass, Color)
+    {
+        (RegClass::Float, SysV64Xmm::color_of(reg).unwrap())
+    }
+
+    /// Emits `zk_f(R1: &T, R2: i64, R3: i64, R4: f64)` followed by `chunks`.
+    /// R1 -> rbx, R2 -> rcx, R3 -> rax, R4 -> xmm0
+    fn emit_body(base_kind: Kind, chunks: Vec<IrChunk<EnvEntry, Kind>>) -> Vec<String>
+    {
+        emit_with(
+            &[
+                (1, base_kind, gpr(SysV64Gpr::Rbx)),
+                (2, Kind::I64, gpr(SysV64Gpr::Rcx)),
+                (3, Kind::I64, gpr(SysV64Gpr::Rax)),
+                (4, Kind::F64, xmm(SysV64Xmm::Xmm0)),
+            ],
+            &[],
+            chunks,
+        )
+        .unwrap()
     }
 
     fn write(kind: Kind, value: EnvEntry, offset: EnvEntry) -> IrChunk<EnvEntry, Kind>
@@ -1028,6 +1047,289 @@ mod tests
             .emit()
             .unwrap_err();
         assert!(err.to_string().contains("global"), "{err}");
+    }
+
+    fn read(reg: usize, kind: Kind, offset: EnvEntry) -> IrChunk<EnvEntry, Kind>
+    {
+        IrChunk::MemRead {
+            reg: IrTypedReg {
+                reg: IrReg::R(reg),
+                kind,
+            },
+            base: EnvEntry::Register(1),
+            offset,
+        }
+    }
+
+    /// Liest in die register der parameter: R3 -> rax, R2 -> rcx, R4 -> xmm0
+    #[test]
+    fn mem_read_at_immediate_offset()
+    {
+        let lines = emit_body(
+            Kind::I64.referenced(),
+            vec![read(3, Kind::I64, EnvEntry::Atom(Atom::Int(2)))],
+        );
+        assert_eq!(lines, ["mov     rax, [rbx + 16]"]);
+    }
+
+    #[test]
+    fn mem_read_i32_at_register_offset()
+    {
+        let lines = emit_body(
+            Kind::I32.referenced(),
+            vec![read(3, Kind::I32, EnvEntry::Register(2))],
+        );
+        assert_eq!(lines, ["mov     eax, [rbx + rcx*8]"]);
+    }
+
+    #[test]
+    fn mem_read_float()
+    {
+        let lines = emit_body(
+            Kind::F64.referenced(),
+            vec![read(4, Kind::F64, EnvEntry::Atom(Atom::Int(1)))],
+        );
+        assert_eq!(lines, ["movsd   xmm0, [rbx + 8]"]);
+    }
+
+    #[test]
+    fn mem_read_none_emits_nothing()
+    {
+        let lines = emit_body(
+            Kind::None.referenced(),
+            vec![read(5, Kind::None, EnvEntry::Atom(Atom::Int(0)))],
+        );
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    #[test]
+    fn mem_read_from_global_base_is_an_error()
+    {
+        let func = FuncIr {
+            chunks: vec![
+                IrChunk::Func {
+                    name: "zk_f".into(),
+                    args: vec![tr(3)],
+                },
+                IrChunk::MemRead {
+                    reg: tr(3),
+                    base: EnvEntry::Global(256),
+                    offset: EnvEntry::Atom(Atom::Int(0)),
+                },
+            ],
+            regs: RegCounter::default(),
+        };
+        let allocs = RegAllocations {
+            colors: HashMap::from([(RegNum(3), gpr(SysV64Gpr::Rax))]),
+            layout: FrameLayout::default(),
+            callee_saved: vec![],
+        };
+
+        let mut asm = Asm::default();
+        let err = FuncEmitter::<SysV64>::new(&func, &allocs, &Symbols::default(), &mut asm)
+            .emit()
+            .unwrap_err();
+        assert!(err.to_string().contains("lower_global_memory"), "{err}");
+    }
+
+    fn call(target: EnvEntry, args: &[usize], reg: IrReg, kind: Kind) -> IrChunk<EnvEntry, Kind>
+    {
+        IrChunk::Call {
+            target,
+            args: args.iter().map(|&r| EnvEntry::Register(r)).collect(),
+            reg: IrTypedReg { reg, kind },
+        }
+    }
+
+    /// zk_f(R1: i64, R2: f64, R3: intern) mit R1 -> rdi, R2 -> xmm0, R3 -> rbx (die adresse)
+    fn emit_calls(
+        others: &[(usize, (RegClass, Color))],
+        chunks: Vec<IrChunk<EnvEntry, Kind>>,
+    ) -> Result<Vec<String>>
+    {
+        emit_with(
+            &[
+                (1, Kind::I64, gpr(SysV64Gpr::Rdi)),
+                (2, Kind::F64, xmm(SysV64Xmm::Xmm0)),
+                (3, Kind::Intern, gpr(SysV64Gpr::Rbx)),
+            ],
+            others,
+            chunks,
+        )
+    }
+
+    #[test]
+    fn call_of_own_function()
+    {
+        let lines = emit_calls(
+            &[(5, gpr(SysV64Gpr::Rax))],
+            vec![call(
+                EnvEntry::Label("zk_f".into()),
+                &[1, 2],
+                IrReg::R(5),
+                Kind::I64,
+            )],
+        )
+        .unwrap();
+        assert_eq!(lines, ["call    zk_f"]);
+    }
+
+    #[test]
+    fn call_of_extern_function_through_plt()
+    {
+        let lines = emit_calls(
+            &[],
+            vec![call(
+                EnvEntry::Label("ice_print".into()),
+                &[1],
+                IrReg::R(5),
+                Kind::None,
+            )],
+        )
+        .unwrap();
+        assert_eq!(lines, ["call    ice_print wrt ..plt"]);
+    }
+
+    #[test]
+    fn call_of_address_in_register_or_global()
+    {
+        let lines = emit_calls(
+            &[(5, xmm(SysV64Xmm::Xmm0))],
+            vec![
+                call(EnvEntry::Register(3), &[1], IrReg::R(5), Kind::F64),
+                call(EnvEntry::Global(256), &[], IrReg::R(6), Kind::None),
+            ],
+        )
+        .unwrap();
+        assert_eq!(lines, ["call    rbx", "call    qword [rel zkg_256]"]);
+    }
+
+    #[test]
+    fn call_result_into_global()
+    {
+        let lines = emit_calls(
+            &[],
+            vec![call(
+                EnvEntry::Label("zk_f".into()),
+                &[],
+                IrReg::G(257),
+                Kind::I64,
+            )],
+        )
+        .unwrap();
+        assert_eq!(lines, ["call    zk_f", "mov     [rel zkg_257], rax"]);
+    }
+
+    /// Argumente ohne klasse (ein register vom kind none) zählen nicht für die positionen:
+    /// R1 ist trotzdem das erste argument und gehört nach rdi
+    #[test]
+    fn call_arguments_without_class_do_not_count()
+    {
+        let func = FuncIr {
+            chunks: vec![
+                IrChunk::Func {
+                    name: "zk_f".into(),
+                    args: vec![tr(1)],
+                },
+                IrChunk::Bind {
+                    val: EnvEntry::Register(1),
+                    reg: IrTypedReg {
+                        reg: IrReg::R(2),
+                        kind: Kind::None,
+                    },
+                },
+                call(
+                    EnvEntry::Label("zk_f".into()),
+                    &[2, 1],
+                    IrReg::R(5),
+                    Kind::None,
+                ),
+            ],
+            regs: RegCounter::default(),
+        };
+        let allocs = RegAllocations {
+            colors: HashMap::from([(RegNum(1), gpr(SysV64Gpr::Rdi))]),
+            layout: FrameLayout::default(),
+            callee_saved: vec![],
+        };
+
+        let symbols = Symbols::collect([&func]);
+        let mut asm = Asm::default();
+        FuncEmitter::<SysV64>::new(&func, &allocs, &symbols, &mut asm)
+            .emit()
+            .unwrap();
+
+        let code = asm.finish();
+        let calls: Vec<_> = code
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("call"))
+            .collect();
+        assert_eq!(calls, ["call    zk_f"]);
+    }
+
+    #[test]
+    fn call_argument_in_wrong_register_is_an_error()
+    {
+        // R3 (rbx) als erstes argument, die konvention will rdi
+        let err = emit_calls(
+            &[],
+            vec![call(
+                EnvEntry::Label("zk_f".into()),
+                &[3],
+                IrReg::R(5),
+                Kind::None,
+            )],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("argument 0"), "{err}");
+    }
+
+    #[test]
+    fn call_result_in_wrong_register_is_an_error()
+    {
+        let err = emit_calls(
+            &[(5, gpr(SysV64Gpr::Rbx))],
+            vec![call(
+                EnvEntry::Label("zk_f".into()),
+                &[],
+                IrReg::R(5),
+                Kind::I64,
+            )],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("result"), "{err}");
+    }
+
+    #[test]
+    fn call_with_stack_arguments_is_an_error()
+    {
+        let regs = [
+            SysV64Gpr::Rdi,
+            SysV64Gpr::Rsi,
+            SysV64Gpr::Rdx,
+            SysV64Gpr::Rcx,
+            SysV64Gpr::R8,
+            SysV64Gpr::R9,
+            SysV64Gpr::Rbx,
+        ];
+        let params: Vec<_> = (1..=7)
+            .zip(regs)
+            .map(|(reg, phys)| (reg, Kind::I64, gpr(phys)))
+            .collect();
+
+        let err = emit_with(
+            &params,
+            &[],
+            vec![call(
+                EnvEntry::Label("zk_f".into()),
+                &[1, 2, 3, 4, 5, 6, 7],
+                IrReg::R(8),
+                Kind::None,
+            )],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("stack"), "{err}");
     }
 
     #[test]

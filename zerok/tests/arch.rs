@@ -97,19 +97,17 @@ fn locs(params: &[RegClass]) -> Vec<String>
 {
     SysV64::param_loc(params)
         .into_iter()
-        .map(|loc| {
-            match loc
-            {
-                ParamLoc::Reg {
-                    class: RegClass::Gpr,
-                    color,
-                } => format!("{:?}", SysV64Gpr::reg_of(color)),
-                ParamLoc::Reg {
-                    class: RegClass::Float,
-                    color,
-                } => format!("{:?}", SysV64Xmm::reg_of(color)),
-                ParamLoc::Stack(slot) => format!("Stack({slot})"),
-            }
+        .map(|loc| match loc
+        {
+            ParamLoc::Reg {
+                class: RegClass::Gpr,
+                color,
+            } => format!("{:?}", SysV64Gpr::reg_of(color)),
+            ParamLoc::Reg {
+                class: RegClass::Float,
+                color,
+            } => format!("{:?}", SysV64Xmm::reg_of(color)),
+            ParamLoc::Stack(slot) => format!("Stack({slot})"),
         })
         .collect()
 }
