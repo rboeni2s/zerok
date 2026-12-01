@@ -22,7 +22,10 @@ pub mod symbols;
 pub mod writer;
 
 use crate::{
-    backend::RegAllocations,
+    backend::{
+        RegAllocations,
+        nasm::operand::{Operand, Width},
+    },
     gen_ir::{ENTRY_POINT, FuncIr},
     spill::arch::{
         Arch,
@@ -73,6 +76,25 @@ fn header(asm: &mut Asm, symbols: &Symbols)
     {
         asm.directive(&format!("extern {label}"));
     }
+
+    asm.blank()
+        .directive(";Entry Point Setup")
+        .directive("global _start")
+        .label("_start")
+        .ins("call", &[Operand::Label(ENTRY_POINT.into())])
+        .ins(
+            "mov",
+            &[
+                Operand::Gpr(SysV64Gpr::Rdi, Width::B64),
+                Operand::Gpr(SysV64Gpr::Rax, Width::B64),
+            ],
+        )
+        .ins(
+            "mov",
+            &[Operand::Gpr(SysV64Gpr::Rax, Width::B64), Operand::Imm(231)],
+        )
+        .ins("syscall", &[])
+        .ins("ud2", &[]); // crash if the syscall did not stop the program...
 }
 
 
