@@ -815,11 +815,9 @@ fn convention_func_params()
         val: r(257),
         reg: trk(2, Kind::F64),
     });
-    expected.extend((258..=262).map(|t| {
-        IrChunk::Bind {
-            val: r(t),
-            reg: tr(t - 255),
-        }
+    expected.extend((258..=262).map(|t| IrChunk::Bind {
+        val: r(t),
+        reg: tr(t - 255),
     }));
     expected.push(IrChunk::Label { name: "L".into() });
 

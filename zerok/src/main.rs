@@ -51,10 +51,31 @@ fn run() -> Result<()>
         return Err(anyhow::anyhow!("Type Error"));
     }
 
-    // TODO: Fill the config from the command line.
+    // TODO: Remove this debug cli and create a better cli
+    let backend_sysv64 = std::env::args().any(|arg| arg == "--sysv64");
+    let backend_iic = std::env::args().any(|arg| arg == "--iic");
+    let backend = {
+        if backend_sysv64
+        {
+            zerok::config::Backend::Nasm(Target::SysV64)
+        }
+        else if backend_iic
+        {
+            zerok::config::Backend::Iic {
+                allocate_for: Some(Target::SysV64),
+            }
+        }
+        else
+        {
+            zerok::config::Backend::Iic {
+                allocate_for: Some(Target::SysV64),
+            }
+        }
+    };
+
     let config = Config {
         debug_graphs: std::env::args().any(|arg| arg == "-d"),
-        backend: zerok::config::Backend::Nasm(Target::SysV64),
+        backend,
     };
 
     let funcs = generate_ir(&program, &env);

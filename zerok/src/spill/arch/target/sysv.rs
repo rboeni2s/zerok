@@ -112,42 +112,34 @@ impl Arch for SysV64
 
         params
             .iter()
-            .map(|&class| {
-                match class
+            .map(|&class| match class
+            {
+                RegClass::Gpr => match Self::GPR_PARAMS.get(next_gpr)
                 {
-                    RegClass::Gpr =>
+                    Some(&reg) =>
                     {
-                        match Self::GPR_PARAMS.get(next_gpr)
-                        {
-                            Some(&reg) =>
-                            {
-                                next_gpr += 1;
-                                ParamLoc::Reg {
-                                    class,
-                                    color: SysV64Gpr::color_of(reg)
-                                        .expect("gpr parameter register must be useable"),
-                                }
-                            }
-                            None => stack(),
+                        next_gpr += 1;
+                        ParamLoc::Reg {
+                            class,
+                            color: SysV64Gpr::color_of(reg)
+                                .expect("gpr parameter register must be useable"),
                         }
                     }
-                    RegClass::Float =>
+                    None => stack(),
+                },
+                RegClass::Float => match Self::FLOAT_PARAMS.get(next_float)
+                {
+                    Some(&reg) =>
                     {
-                        match Self::FLOAT_PARAMS.get(next_float)
-                        {
-                            Some(&reg) =>
-                            {
-                                next_float += 1;
-                                ParamLoc::Reg {
-                                    class,
-                                    color: SysV64Xmm::color_of(reg)
-                                        .expect("float parameter register must be useable"),
-                                }
-                            }
-                            None => stack(),
+                        next_float += 1;
+                        ParamLoc::Reg {
+                            class,
+                            color: SysV64Xmm::color_of(reg)
+                                .expect("float parameter register must be useable"),
                         }
                     }
-                }
+                    None => stack(),
+                },
             })
             .collect()
     }

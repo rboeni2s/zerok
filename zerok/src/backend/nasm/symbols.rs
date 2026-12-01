@@ -145,11 +145,9 @@ mod tests
     #[test]
     fn collects_defined_extern_and_globals()
     {
-        let reg = |reg| {
-            IrTypedReg {
-                reg,
-                kind: Kind::I64,
-            }
+        let reg = |reg| IrTypedReg {
+            reg,
+            kind: Kind::I64,
         };
 
         let func = FuncIr {

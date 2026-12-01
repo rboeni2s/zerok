@@ -40,12 +40,10 @@ pub fn lower_runtime_calls(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
         };
 
         let pointer_elements = u64::from(has_pointer_elements(reg.kind));
-        let call = |reg| {
-            IrChunk::Call {
-                target: EnvEntry::Label(ALLOC.into()),
-                args: vec![size.clone(), EnvEntry::Atom(Atom::Int(pointer_elements))],
-                reg,
-            }
+        let call = |reg| IrChunk::Call {
+            target: EnvEntry::Label(ALLOC.into()),
+            args: vec![size.clone(), EnvEntry::Atom(Atom::Int(pointer_elements))],
+            reg,
         };
 
         match reg.reg

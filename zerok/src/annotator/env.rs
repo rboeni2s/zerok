@@ -239,14 +239,11 @@ impl<'a, T> Env<'a, T>
         match self.bindings.borrow().get(name).copied()
         {
             Some(binding) => Some(binding),
-            None =>
+            None => match &self.parent
             {
-                match &self.parent
-                {
-                    Some(parent) => parent.fetch_bound_cell(name),
-                    None => None,
-                }
-            }
+                Some(parent) => parent.fetch_bound_cell(name),
+                None => None,
+            },
         }
     }
 
