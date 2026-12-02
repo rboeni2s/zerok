@@ -31,7 +31,6 @@ use crate::{
     annotator::{EnvEntry, Kind},
     backend::RegAllocations,
     gen_ir::FuncIr,
-    parser::atom::Atom,
     spill::{
         RegNum,
         arch::{ParamLoc, RegFile, target::SysV64Gpr},
@@ -179,16 +178,9 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 }
 
                 IrChunk::CondJump { val, name } => self.emit_cond_jump(val, name)?,
-                IrChunk::MemAlloc { reg, size } =>
+                IrChunk::MemAlloc { .. } =>
                 {
-                    self.emit_call(
-                        &EnvEntry::Label("zkrt_alloc".into()),
-                        &[
-                            size.clone(),
-                            EnvEntry::Atom(Atom::Bool(reg.kind.dereferenced().is_heap_ref())),
-                        ],
-                        reg,
-                    )?
+                    bail!("{name}: `{iic}` must be replaced by `lower_runtime_calls` before emitting")
                 }
 
                 // IrChunk::SpillStore { value, slot } => todo!(),

@@ -10,20 +10,20 @@ use ir::{IrChunk, IrReg, IrTypedReg};
 pub const RUNTIME_PREFIX: &str = "zkrt_";
 
 
-/// `zkrt_alloc(len, pointer_elements) -> pointer to the first element`
+/// `zkrt_alloc(element_size, element_count, holds_pointer) -> pointer to the first element`
 ///
-/// Allocates a zeroed object of `len` elements on the gc heap,
-/// `pointer_elements` (0 or 1) is a flag indicating wether or not the reserved space is used for pointers of values
+/// Allocates a zeroed object of `element_count` elements with `element_size` bytes each on the gc heap.
+/// `holds_pointer` (`bool`) is a flag indicating wether or not the elements are pointers into the gc heap.
 pub const ALLOC: &str = "zkrt_alloc";
 
 
 /// Replaces every `MemAlloc` of a single function by a call of [`ALLOC`]:
 ///
 /// ```text
-/// R5: &i32 = mk[] R3          R5: &i32 = call zkrt_alloc(R3, 0)
-/// R7: &&i32 = mk[] 4          R7: &&i32 = call zkrt_alloc(4, 1)
+/// R5: &i32 = mk[] R3          R5: &i32 = call zkrt_alloc(4, R3, false)
+/// R7: &&i32 = mk[] 4          R7: &&i32 = call zkrt_alloc(8, 4, true)
 ///
-/// G256: &intern = mk[] 3      R9: &intern = call zkrt_alloc(3, 0)
+/// G256: &intern = mk[] 3      R9: &intern = call zkrt_alloc(8, 3, false)
 ///                             G256: &intern = R9
 /// ```
 pub fn lower_runtime_calls(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &RegCounter)
@@ -39,11 +39,20 @@ pub fn lower_runtime_calls(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
             continue;
         };
 
-        let pointer_elements = u64::from(has_pointer_elements(reg.kind));
+        let element = element_kind(reg.kind);
+        let element_size = element
+            .byte_size()
+            .unwrap_or_else(|| panic!("mk[] allocates elements of {element:?}, which has no size"));
+
+        let args = vec![
+            EnvEntry::Atom(Atom::Int(element_size as u64)),
+            size,
+            EnvEntry::Atom(Atom::Bool(element.is_heap_ref())),
+        ];
         let call = |reg| {
             IrChunk::Call {
                 target: EnvEntry::Label(ALLOC.into()),
-                args: vec![size.clone(), EnvEntry::Atom(Atom::Int(pointer_elements))],
+                args,
                 reg,
             }
         };
@@ -72,16 +81,12 @@ pub fn lower_runtime_calls(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
 }
 
 
-/// Whether the elements of an object of kind `kind` (a reference) point into the gc heap.
-fn has_pointer_elements(kind: Kind) -> bool
+/// The kind of the elements of an object of kind `kind` (a reference).
+fn element_kind(kind: Kind) -> Kind
 {
     match kind
     {
-        Kind::Ref(element) => element.is_heap_ref(),
-        _ =>
-        {
-            debug_assert!(false, "mk[] writes {kind:?}, which is no reference");
-            false
-        }
+        Kind::Ref(element) => *element,
+        _ => panic!("mk[] writes {kind:?}, which is no reference"),
     }
 }

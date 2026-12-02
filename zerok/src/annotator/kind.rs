@@ -69,6 +69,19 @@ impl Kind
         }
     }
 
+    /// The size of a value of this kind in bytes, `None` if it has no runtime representation.
+    ///
+    /// `bool` is stored in 32 bit as `0` or `1`, `char` is a unicode codepoint (32 bit).
+    pub fn byte_size(self) -> Option<usize>
+    {
+        match self
+        {
+            Self::None => None,
+            Self::Bool | Self::Char | Self::I32 | Self::U32 | Self::F32 => Some(4),
+            Self::I64 | Self::U64 | Self::F64 | Self::Ref(_) | Self::AnyRef | Self::Intern => Some(8),
+        }
+    }
+
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(value: &str) -> Option<Self>
     {

@@ -64,14 +64,11 @@ impl Width
     /// with `movzx`. `char` is a unicode codepoint (32 bit).
     pub fn of(kind: Kind) -> Option<Self>
     {
-        match kind
+        match kind.byte_size()?
         {
-            Kind::None => None,
-            Kind::Bool | Kind::Char | Kind::I32 | Kind::U32 | Kind::F32 => Some(Self::B32),
-            Kind::I64 | Kind::U64 | Kind::F64 | Kind::Ref(_) | Kind::AnyRef | Kind::Intern =>
-            {
-                Some(Self::B64)
-            }
+            4 => Some(Self::B32),
+            8 => Some(Self::B64),
+            size => unreachable!("{kind:?} has {size} bytes, which fits no register width"),
         }
     }
 
