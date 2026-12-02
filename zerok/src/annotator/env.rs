@@ -113,8 +113,16 @@ impl<'a, T> Default for Env<'a, T>
 }
 
 
-/// The builtin functions of the module `ice`, they are provided by the ice machine,
-/// so their ir name is fixed
+/// The module of the builtin functions (`zk::print`)
+pub const BUILTIN_MODULE: &str = "zk";
+
+/// Prefix of the ir name of every builtin (`ice_print`), the name the ice machine knows them by.
+/// On a native target `lower_runtime_calls` renames them to their runtime symbol (`zkrt_print`).
+pub const BUILTIN_IR_PREFIX: &str = "ice_";
+
+
+/// The builtin functions of the module [`BUILTIN_MODULE`], they are provided by the ice machine
+/// (or the runtime on a native target), so their ir name is fixed
 fn builtins<'a>() -> impl Iterator<Item = (Symbol<'a>, FunctionEntry)>
 {
     let string = Kind::Char.referenced();
@@ -130,13 +138,13 @@ fn builtins<'a>() -> impl Iterator<Item = (Symbol<'a>, FunctionEntry)>
     builtins.into_iter().map(|(name, params, ret)| {
         (
             Symbol {
-                module: vec!["ice"],
+                module: vec![BUILTIN_MODULE],
                 name,
             },
             FunctionEntry {
                 ret,
                 params,
-                ir_name: format!("ice_{name}"),
+                ir_name: format!("{BUILTIN_IR_PREFIX}{name}"),
                 rt_data_reg: GbReserved::Extern as usize,
                 regs: RegCounter::default(),
             },

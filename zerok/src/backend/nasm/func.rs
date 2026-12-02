@@ -47,9 +47,6 @@ use std::{collections::HashMap, marker::PhantomData};
 /// above the saved `rbp` and the return address (SysV64)
 const STACK_PARAMS_OFFSET: i64 = 16;
 
-/// Every element of a heap object is 8 byte wide, also `i32`, `char` or `bool`
-const ELEMENT_SIZE: i64 = 8;
-
 
 /// Destination location of a value
 pub enum Dst
@@ -180,7 +177,9 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 IrChunk::CondJump { val, name } => self.emit_cond_jump(val, name)?,
                 IrChunk::MemAlloc { .. } =>
                 {
-                    bail!("{name}: `{iic}` must be replaced by `lower_runtime_calls` before emitting")
+                    bail!(
+                        "{name}: `{iic}` must be replaced by `lower_runtime_calls` before emitting"
+                    )
                 }
 
                 // IrChunk::SpillStore { value, slot } => todo!(),
@@ -512,11 +511,16 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         }
     }
 
-    /// The memory operand of the element `base[offset]`: `[base + 8*offset]`
+    /// The memory operand of the element `base[offset]` of kind `elem`: `[base + size*offset]`,
+    /// where `size` is the width of `elem` in bytes.
     ///
     /// `base` is the `R` register holding the address (after `lower_global_memory`)
-    fn element(&self, base: RegNum, offset: &EnvEntry) -> Result<Mem>
+    fn element(&self, base: RegNum, offset: &EnvEntry, elem: Kind) -> Result<Mem>
     {
+        let size = Width::of(elem)
+            .with_context(|| format!("elements of {elem:?} have no size"))?
+            .bytes();
+
         let base = match self.reg(base)?
         {
             Reg::Gpr(base) => base,
@@ -528,14 +532,14 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             (Src::Imm(index), _) =>
             {
                 let disp = index
-                    .checked_mul(ELEMENT_SIZE)
+                    .checked_mul(size.into())
                     .filter(|disp| i32::try_from(*disp).is_ok())
                     .with_context(|| format!("the offset {index} is too large"))?;
 
                 Mem::base(base, disp)
             }
 
-            (Src::Reg(Reg::Gpr(index)), _) => Mem::indexed(base, index, ELEMENT_SIZE as u8, 0),
+            (Src::Reg(Reg::Gpr(index)), _) => Mem::indexed(base, index, size, 0),
 
             (Src::Reg(Reg::Xmm(index)), kind) =>
             {
@@ -978,7 +982,7 @@ mod tests
                 EnvEntry::Register(2),
             )],
         );
-        assert_eq!(lines, ["mov     dword [rbx + rcx*8], 7"]);
+        assert_eq!(lines, ["mov     dword [rbx + rcx*4], 7"]);
     }
 
     #[test]
@@ -1105,7 +1109,7 @@ mod tests
             Kind::I32.referenced(),
             vec![read(3, Kind::I32, EnvEntry::Register(2))],
         );
-        assert_eq!(lines, ["mov     eax, [rbx + rcx*8]"]);
+        assert_eq!(lines, ["mov     eax, [rbx + rcx*4]"]);
     }
 
     #[test]

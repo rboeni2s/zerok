@@ -21,7 +21,7 @@ use kind::{binop_compat, cast_compat, unaop_compat};
 use std::{fmt, mem, rc::Rc};
 
 
-pub use env::{Env, EnvEntry, FunctionEntry};
+pub use env::{BUILTIN_IR_PREFIX, BUILTIN_MODULE, Env, EnvEntry, FunctionEntry};
 pub use kind::Kind;
 
 

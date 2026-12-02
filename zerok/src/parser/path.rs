@@ -3,7 +3,7 @@ use chumsky::prelude::*;
 use std::fmt;
 
 
-/// A path to a symbol like: `ice::print` or `add`.
+/// A path to a symbol like: `zk::print` or `add`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Path<'src>
 {

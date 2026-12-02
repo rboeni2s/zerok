@@ -28,7 +28,7 @@ pub enum Kind
 
     /// Compatible with every reference (and vector), regardless of what it points to.
     ///
-    /// HACK: Only used for the parameters of builtins (like `ice::len`), until there are generics.
+    /// HACK: Only used for the parameters of builtins (like `zk::len`), until there are generics.
     /// It can not be written in the source and no value ever has this type
     AnyRef,
 
@@ -78,7 +78,10 @@ impl Kind
         {
             Self::None => None,
             Self::Bool | Self::Char | Self::I32 | Self::U32 | Self::F32 => Some(4),
-            Self::I64 | Self::U64 | Self::F64 | Self::Ref(_) | Self::AnyRef | Self::Intern => Some(8),
+            Self::I64 | Self::U64 | Self::F64 | Self::Ref(_) | Self::AnyRef | Self::Intern =>
+            {
+                Some(8)
+            }
         }
     }
 

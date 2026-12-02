@@ -51,12 +51,12 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         Ok(())
     }
 
-    /// Emits asm for `base[offset] = value`. Every element is 8 byte wide, the base points to
+    /// Emits asm for `base[offset] = value`. Every element is as wide as its kind, the base points to
     /// element 0 (see `docs/runtime.md`):
     ///
     /// ```text
     /// R1: &i64[2] = R3        mov     [rbx + 16], rax
-    /// R1: &i32[R2] = 7        mov     dword [rbx + rcx*8], 7
+    /// R1: &i32[R2] = 7        mov     dword [rbx + rcx*4], 7
     /// R1: &intern[0] = zk_f   lea     r11, [rel zk_f]
     ///                         mov     [rbx], r11
     /// ```
@@ -86,7 +86,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             .get_r_reg_of()
             .context("the base of a memory write has to be a R register (lower_global_memory)")?;
 
-        let mem = self.element(base, offset)?;
+        let mem = self.element(base, offset, elem)?;
         let (src, kind) = self.src(value, elem)?;
 
         self.emit_store_value(mem, src, kind, elem)
@@ -97,7 +97,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
     ///
     /// ```text
     /// R5: i64 = R1[2]         mov     rax, [rbx + 16]
-    /// R5: i32 = R1[R2]        mov     eax, [rbx + rcx*8]
+    /// R5: i32 = R1[R2]        mov     eax, [rbx + rcx*4]
     /// R6: f64 = R1[1]         movsd   xmm0, [rbx + 8]
     /// ```
     ///
@@ -134,7 +134,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             }
         };
 
-        let mem = self.element(base, offset)?;
+        let mem = self.element(base, offset, reg.kind)?;
 
         self.emit_load_into(dst, Src::Mem(mem), reg.kind)
     }

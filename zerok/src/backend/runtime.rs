@@ -1,5 +1,5 @@
 use crate::{
-    annotator::{EnvEntry, Kind},
+    annotator::{BUILTIN_IR_PREFIX, EnvEntry, Kind},
     parser::atom::Atom,
     reg_util::RegCounter,
 };
@@ -17,7 +17,9 @@ pub const RUNTIME_PREFIX: &str = "zkrt_";
 pub const ALLOC: &str = "zkrt_alloc";
 
 
-/// Replaces every `MemAlloc` of a single function by a call of [`ALLOC`]:
+/// Lowers the runtime calls of a single function for a native target:
+///
+/// Every `MemAlloc` is replaced by a call of [`ALLOC`]
 ///
 /// ```text
 /// R5: &i32 = mk[] R3          R5: &i32 = call zkrt_alloc(4, R3, false)
@@ -26,23 +28,45 @@ pub const ALLOC: &str = "zkrt_alloc";
 /// G256: &intern = mk[] 3      R9: &intern = call zkrt_alloc(8, 3, false)
 ///                             G256: &intern = R9
 /// ```
+///
+/// and every call of a builtin (`ice_print`) is renamed to its runtime symbol (`zkrt_print`):
+///
+/// ```text
+/// R4: none = call ice_print(R3)       R4: none = call zkrt_print(R3)
+/// R6: u64 = call ice_len(R5)          R6: u64 = call zkrt_len(R5)
+/// ```
 pub fn lower_runtime_calls(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &RegCounter)
 {
     let mut out = Vec::with_capacity(chunks.len());
 
     for chunk in chunks.drain(..)
     {
-        let IrChunk::MemAlloc { reg, size } = chunk
-        else
+        let (reg, size) = match chunk
         {
-            out.push(chunk);
-            continue;
+            IrChunk::MemAlloc { reg, size } => (reg, size),
+
+            IrChunk::Call {
+                mut target,
+                args,
+                reg,
+            } =>
+            {
+                rename_builtin(&mut target);
+                out.push(IrChunk::Call { target, args, reg });
+                continue;
+            }
+
+            chunk =>
+            {
+                out.push(chunk);
+                continue;
+            }
         };
 
         let element = element_kind(reg.kind);
-        let element_size = element
-            .byte_size()
-            .unwrap_or_else(|| panic!("mk[] allocates elements of {element:?}, which has no size"));
+        let element_size = element.byte_size().unwrap_or_else(|| {
+            panic!("mk[] allocates elements of {element:?}, which have no size")
+        });
 
         let args = vec![
             EnvEntry::Atom(Atom::Int(element_size as u64)),
@@ -78,6 +102,17 @@ pub fn lower_runtime_calls(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
     }
 
     *chunks = out;
+}
+
+
+/// Renames the label of a builtin (`ice_print`) to its symbol in the runtime (`zkrt_print`).
+fn rename_builtin(target: &mut EnvEntry)
+{
+    if let EnvEntry::Label(label) = target
+        && let Some(name) = label.strip_prefix(BUILTIN_IR_PREFIX)
+    {
+        *label = format!("{RUNTIME_PREFIX}{name}");
+    }
 }
 
 
