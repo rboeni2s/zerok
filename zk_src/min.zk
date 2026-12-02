@@ -1,10 +1,17 @@
-op u39() -> u32
+op make_choice(nums: [u32], default: u32) -> u32
 {
-    39
+    sett choice: u32 = (
+        wenn nee {0}
+        wenn anners nee {1}
+        anners {default}
+    );
+
+    nums[choice as u64]
 }
 
 
 op main() -> u32
 {
-    u39()
+    sett nums: [u32] = [12, 39, 1, 2, 3, 4];
+    make_choice(nums, 4)
 }

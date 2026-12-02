@@ -126,9 +126,12 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         let base = match base
         {
             EnvEntry::Register(base) => RegNum(*base),
-            base => bail!(
-                "the base of a memory read has to be a R register (lower_global_memory), not {base:?}"
-            ),
+            base =>
+            {
+                bail!(
+                    "the base of a memory read has to be a R register (lower_global_memory), not {base:?}"
+                )
+            }
         };
 
         let mem = self.element(base, offset)?;
@@ -169,11 +172,14 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             EnvEntry::Label(label) if self.symbols.is_extern(label) => Operand::Plt(label.clone()),
             EnvEntry::Label(label) => Operand::Label(label.clone()),
 
-            EnvEntry::Register(r) => match self.reg(RegNum(*r))?
+            EnvEntry::Register(r) =>
             {
-                Reg::Gpr(gpr) => Operand::Gpr(gpr, Width::B64),
-                Reg::Xmm(xmm) => bail!("the call target is in the float register {xmm:?}"),
-            },
+                match self.reg(RegNum(*r))?
+                {
+                    Reg::Gpr(gpr) => Operand::Gpr(gpr, Width::B64),
+                    Reg::Xmm(xmm) => bail!("the call target is in the float register {xmm:?}"),
+                }
+            }
 
             EnvEntry::Global(g) => Mem::global(*g).sized(Width::B64).into(),
 
@@ -249,9 +255,12 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             let actual = match arg
             {
                 EnvEntry::Register(r) => self.reg(RegNum(*r))?,
-                arg => bail!(
-                    "argument {i} ({arg:?}) is no register (insert_convention_copies), the calling convention wants {wanted:?}"
-                ),
+                arg =>
+                {
+                    bail!(
+                        "argument {i} ({arg:?}) is no register (insert_convention_copies), the calling convention wants {wanted:?}"
+                    )
+                }
             };
 
             if actual != wanted
@@ -259,6 +268,43 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 bail!("argument {i} is in {actual:?}, the calling convention wants {wanted:?}");
             }
         }
+
+        Ok(())
+    }
+
+    pub(super) fn emit_cond_jump(&mut self, val: &EnvEntry, name: &str) -> Result<()>
+    {
+        // Get the comparison source
+        let (src, kind) = self.src(
+            val,
+            entry_kind(val, &self.kinds).context("Comparison result has no type???")?,
+        )?;
+
+        // Get the specific register. On x86 the result of this comparison should always live in
+        // a gpr register or be a constant
+        let reg = match src
+        {
+            Src::Imm(0) => return Ok(()), // Springt nie...
+
+            // Wird immer springen weil nicht null
+            Src::Imm(_) =>
+            {
+                self.asm.ins("jmp", &[Operand::Label(name.into())]);
+                return Ok(());
+            }
+
+            Src::Reg(Reg::Gpr(reg)) => reg,
+            _ => bail!("Comparison results must always be in normal register or atom..."),
+        };
+
+        let comp_result = Operand::Gpr(
+            reg,
+            Width::of(kind).context("The width of the comparison result must be known")?,
+        );
+
+        self.asm
+            .ins("test", &[comp_result.clone(), comp_result])
+            .ins("jnz", &[Operand::Label(name.into())]);
 
         Ok(())
     }

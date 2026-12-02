@@ -58,9 +58,11 @@ pub fn insert_convention_copies<A: Arch>(
     let kinds: HashMap<RegNum, Kind> = chunks.iter().flat_map(|c| c.cfg_def_kinds()).collect();
 
     // returns a new and unused virtual register
-    let fresh = |kind: Kind| IrTypedReg {
-        reg: IrReg::R(regs.next()),
-        kind,
+    let fresh = |kind: Kind| {
+        IrTypedReg {
+            reg: IrReg::R(regs.next()),
+            kind,
+        }
     };
 
     let mut out = Vec::with_capacity(chunks.len());
@@ -155,10 +157,12 @@ pub fn pinned_regs<A: Arch>(
 ) -> Vec<(RegNum, RegClass, Color)>
 {
     // Registers by their class, everything else (literals on the stack, ...) by its kind
-    let class_of = |entry: &EnvEntry| match entry.get_r_reg_of()
-    {
-        Some(r) => classes.get(&r).copied(),
-        None => entry_kind(entry, &HashMap::new()).and_then(A::class_of),
+    let class_of = |entry: &EnvEntry| {
+        match entry.get_r_reg_of()
+        {
+            Some(r) => classes.get(&r).copied(),
+            None => entry_kind(entry, &HashMap::new()).and_then(A::class_of),
+        }
     };
 
     match chunk
@@ -188,12 +192,14 @@ pub fn pinned_regs<A: Arch>(
             pinned
         }
 
-        IrChunk::Ret { val } => val
-            .get_r_reg_of()
-            .zip(class_of(val))
-            .and_then(|(r, class)| Some((r, class, return_color::<A>(class)?)))
-            .into_iter()
-            .collect(),
+        IrChunk::Ret { val } =>
+        {
+            val.get_r_reg_of()
+                .zip(class_of(val))
+                .and_then(|(r, class)| Some((r, class, return_color::<A>(class)?)))
+                .into_iter()
+                .collect()
+        }
 
         _ => vec![],
     }
@@ -219,10 +225,12 @@ fn pinned_params<A: Arch>(
     with_class
         .into_iter()
         .zip(locations)
-        .filter_map(|((i, _), loc)| match loc
-        {
-            ParamLoc::Reg { class, color } => Some((i, (class, color))),
-            ParamLoc::Stack(_) => None,
+        .filter_map(|((i, _), loc)| {
+            match loc
+            {
+                ParamLoc::Reg { class, color } => Some((i, (class, color))),
+                ParamLoc::Stack(_) => None,
+            }
         })
         .collect()
 }

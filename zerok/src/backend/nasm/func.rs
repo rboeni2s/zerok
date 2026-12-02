@@ -31,6 +31,7 @@ use crate::{
     annotator::{EnvEntry, Kind},
     backend::RegAllocations,
     gen_ir::FuncIr,
+    parser::atom::Atom,
     spill::{
         RegNum,
         arch::{ParamLoc, RegFile, target::SysV64Gpr},
@@ -170,6 +171,28 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
 
                 IrChunk::Ret { .. } => self.epilogue(),
 
+                // IrChunk::Bin { op, lhs, rhs, reg } => todo!(),
+                // IrChunk::Una { op, arg, reg } => todo!(),
+                IrChunk::Jump { name } =>
+                {
+                    self.asm.ins("jmp", &[Operand::Label(name.into())]);
+                }
+
+                IrChunk::CondJump { val, name } => self.emit_cond_jump(val, name)?,
+                IrChunk::MemAlloc { reg, size } =>
+                {
+                    self.emit_call(
+                        &EnvEntry::Label("zkrt_alloc".into()),
+                        &[
+                            size.clone(),
+                            EnvEntry::Atom(Atom::Bool(reg.kind.dereferenced().is_heap_ref())),
+                        ],
+                        reg,
+                    )?
+                }
+
+                // IrChunk::SpillStore { value, slot } => todo!(),
+                // IrChunk::SpillLoad { reg, slot } => todo!(),
                 _ => bail!("{name}: `{iic}` is not supported by the NASM emitter yet"),
             }
         }
@@ -363,27 +386,30 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 }
             }
 
-            (Reg::Xmm(d), Reg::Xmm(s)) => match (src_kind, dst_kind)
+            (Reg::Xmm(d), Reg::Xmm(s)) =>
             {
-                (Kind::F32, Kind::F64) =>
+                match (src_kind, dst_kind)
                 {
-                    _ = self
-                        .asm
-                        .ins("cvtss2sd", &[dst.sized(Width::B64), src.sized(Width::B64)])
+                    (Kind::F32, Kind::F64) =>
+                    {
+                        _ = self
+                            .asm
+                            .ins("cvtss2sd", &[dst.sized(Width::B64), src.sized(Width::B64)])
+                    }
+                    (Kind::F64, Kind::F32) =>
+                    {
+                        _ = self
+                            .asm
+                            .ins("cvtsd2ss", &[dst.sized(Width::B64), src.sized(Width::B64)])
+                    }
+                    (from, to) if from == to && d != s =>
+                    {
+                        _ = self.asm.ins("movaps", &[Operand::Xmm(d), Operand::Xmm(s)])
+                    }
+                    (from, to) if from == to => (),
+                    _ => bail!(unsupported()),
                 }
-                (Kind::F64, Kind::F32) =>
-                {
-                    _ = self
-                        .asm
-                        .ins("cvtsd2ss", &[dst.sized(Width::B64), src.sized(Width::B64)])
-                }
-                (from, to) if from == to && d != s =>
-                {
-                    _ = self.asm.ins("movaps", &[Operand::Xmm(d), Operand::Xmm(s)])
-                }
-                (from, to) if from == to => (),
-                _ => bail!(unsupported()),
-            },
+            }
 
             (Reg::Xmm(_), Reg::Gpr(_)) =>
             {
@@ -471,18 +497,24 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
     {
         match entry
         {
-            EnvEntry::Atom(atom) => match Operand::imm_of(atom)
+            EnvEntry::Atom(atom) =>
             {
-                Some(Operand::Imm(i)) => Ok((Src::Imm(i), expected)),
-                _ => bail!("Not supported yet"),
-            },
-            EnvEntry::Register(r) => Ok((
-                Src::Reg(self.reg(RegNum(*r))?),
-                *self
-                    .kinds
-                    .get(&RegNum(*r))
-                    .context(format!("{r} is read but never written"))?,
-            )),
+                match Operand::imm_of(atom)
+                {
+                    Some(Operand::Imm(i)) => Ok((Src::Imm(i), expected)),
+                    _ => bail!("Not supported yet"),
+                }
+            }
+            EnvEntry::Register(r) =>
+            {
+                Ok((
+                    Src::Reg(self.reg(RegNum(*r))?),
+                    *self
+                        .kinds
+                        .get(&RegNum(*r))
+                        .context(format!("{r} is read but never written"))?,
+                ))
+            }
             EnvEntry::Global(g) => Ok((Src::Mem(Mem::global(*g)), expected)),
             EnvEntry::Label(l) => Ok((Src::Addr(l.to_string()), Kind::Intern)),
         }
@@ -854,9 +886,11 @@ mod tests
             name: "zk_f".into(),
             args: params
                 .iter()
-                .map(|&(reg, kind, _)| IrTypedReg {
-                    reg: IrReg::R(reg),
-                    kind,
+                .map(|&(reg, kind, _)| {
+                    IrTypedReg {
+                        reg: IrReg::R(reg),
+                        kind,
+                    }
                 })
                 .collect(),
         }];

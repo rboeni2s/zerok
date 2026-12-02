@@ -149,10 +149,13 @@ impl<'a> GenEnv<'_, 'a>
 
                 match self.env.get_unchecked(annotation.cell)
                 {
-                    EnvEntry::Register(reg) => IrTypedReg {
-                        reg: IrReg::R(reg),
-                        kind: annotation.kind,
-                    },
+                    EnvEntry::Register(reg) =>
+                    {
+                        IrTypedReg {
+                            reg: IrReg::R(reg),
+                            kind: annotation.kind,
+                        }
+                    }
                     EnvEntry::Atom(_) | EnvEntry::Global(_) | EnvEntry::Label(_) =>
                     {
                         unreachable!("Parameters are always stored in R registers")
@@ -165,12 +168,17 @@ impl<'a> GenEnv<'_, 'a>
         self.generate_expr(&self.func.body, ir); // Generate function body ir
 
         // The value of the body is moved to the return register of the function.
-        // Functions without a return value return a register of type none, which can be optimized away
-        ir.bind(
-            self.entry_of(&self.func.body),
-            FnReserved::Return.into(),
-            self.return_kind(),
-        );
+        // Functions without a return value return a register of type none, which can be optimized away.
+        // A body ending in a return (e.g. "{ geve 1; }") already jumped to the return label, its
+        // own value is never written, so binding it would read an undefined register in dead code
+        if !self.func.body.ends_with_return()
+        {
+            ir.bind(
+                self.entry_of(&self.func.body),
+                FnReserved::Return.into(),
+                self.return_kind(),
+            );
+        }
 
         // Returning is done jumping to this return label (with a return in zk) or reaching it naturally trough the function control flow
         ir.label(self.return_label())

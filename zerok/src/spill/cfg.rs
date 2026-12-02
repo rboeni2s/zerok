@@ -137,10 +137,12 @@ pub fn cfg_successors(chunks: &[IrChunk<EnvEntry, Kind>]) -> Vec<Vec<CmdIdx>>
     let labels = chunks
         .iter()
         .enumerate()
-        .filter_map(|(i, c)| match c
-        {
-            IrChunk::Label { name } => Some((name.as_str(), CmdIdx(i))),
-            _ => None,
+        .filter_map(|(i, c)| {
+            match c
+            {
+                IrChunk::Label { name } => Some((name.as_str(), CmdIdx(i))),
+                _ => None,
+            }
         })
         .collect::<HashMap<&str, CmdIdx>>();
 
@@ -160,10 +162,13 @@ pub fn cfg_successors(chunks: &[IrChunk<EnvEntry, Kind>]) -> Vec<Vec<CmdIdx>>
 
                 // Conditional Jump: Könnte Springen wie jump, könnte aber auch einfach normal weiter laufen
                 // also sowohl das sprungziel als auch die nächste instruction merken
-                IrChunk::CondJump { name, .. } => [Some(target(name)), next(i)]
-                    .into_iter()
-                    .flatten()
-                    .collect(),
+                IrChunk::CondJump { name, .. } =>
+                {
+                    [Some(target(name)), next(i)]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                }
 
                 // Bei return ist die funktion zu ende, also keinen nachfolger
                 IrChunk::Ret { .. } => vec![],

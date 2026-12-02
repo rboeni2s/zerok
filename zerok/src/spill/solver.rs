@@ -121,10 +121,12 @@ pub fn check_allocatable<A: Arch>(chunks: &[IrChunk<EnvEntry, Kind>]) -> Result<
 {
     let classes = register_classes::<A>(chunks);
 
-    let colors = |class| match class
-    {
-        RegClass::Gpr => <A::Gpr as RegFile>::COLORS,
-        RegClass::Float => <A::Float as RegFile>::COLORS,
+    let colors = |class| {
+        match class
+        {
+            RegClass::Gpr => <A::Gpr as RegFile>::COLORS,
+            RegClass::Float => <A::Float as RegFile>::COLORS,
+        }
     };
 
     // register count per class

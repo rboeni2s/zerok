@@ -154,12 +154,15 @@ where
             IrChunk::Frame {
                 ptr_slots,
                 val_slots,
-            } => [(Slot::Val(0), *val_slots), (Slot::Ptr(0), *ptr_slots)]
-                .into_iter()
-                .filter(|&(_, count)| count > 0)
-                .map(|(slot, count)| format!("{}: im_spill_stub = mk[] {count}", slot.area()))
-                .intersperse("\n".to_string())
-                .collect(),
+            } =>
+            {
+                [(Slot::Val(0), *val_slots), (Slot::Ptr(0), *ptr_slots)]
+                    .into_iter()
+                    .filter(|&(_, count)| count > 0)
+                    .map(|(slot, count)| format!("{}: im_spill_stub = mk[] {count}", slot.area()))
+                    .intersperse("\n".to_string())
+                    .collect()
+            }
         }
     }
 }

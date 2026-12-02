@@ -148,11 +148,14 @@ fn write_class<A: Arch, N: IntfNode>(out: &mut impl Write, graph: &IntfGraph) ->
     {
         let (label, peripheries) = match node.id()
         {
-            NodeId::Virt(reg) => match node.color().color()
+            NodeId::Virt(reg) =>
             {
-                Some(color) => (format!("{reg}\\n{}", reg_name(color)), 1),
-                None => (reg.to_string(), 1),
-            },
+                match node.color().color()
+                {
+                    Some(color) => (format!("{reg}\\n{}", reg_name(color)), 1),
+                    None => (reg.to_string(), 1),
+                }
+            }
             NodeId::Phys(_, color) => (reg_name(color), 2),
         };
 
