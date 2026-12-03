@@ -25,12 +25,14 @@ pub struct AllocHeader
 }
 
 
+/// Reserves usable heap memory of `element_size * element_count` bytes
+/// and additional space for a `AllocHeader`.
 #[unsafe(no_mangle)]
 pub extern "C" fn zkrt_alloc(
     element_size: usize,
     element_count: usize,
     holds_pointer: bool,
-) -> usize
+) -> *const ()
 {
     const HEADER_SIZE: usize = core::mem::size_of::<AllocHeader>();
 
@@ -58,10 +60,33 @@ pub extern "C" fn zkrt_alloc(
     // Allocation failed?
     if location < 0
     {
-        return 0;
+        return core::ptr::null();
     }
 
-    // Return the address of the data section of the allocation so that the first element is at
-    // `addr + 0` and the header is at `addr - HEADER_SIZE`
-    location as usize + HEADER_SIZE
+    // Write the allocation header and return the position of the first element after it (index = 0)
+    let location = location as *mut AllocHeader;
+    *unsafe { &mut *location } = header;
+    (unsafe { location.offset(1) }) as *const ()
+}
+
+
+/// Returns the `AllocHeader` of `addr`
+///
+/// # Safety
+/// `addr` must be a valid allocation allocated by `zkrt_alloc` !
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zkrt_read_alloc_header<'a>(addr: *const ()) -> &'a AllocHeader
+{
+    unsafe { &*(addr as *const AllocHeader).offset(-1) }
+}
+
+
+/// Returns the element count of the allocation at `addr`
+///
+/// # Safety
+/// `addr` must be a valid allocation allocated by `zkrt_alloc` !
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zkrt_len(addr: *const ()) -> u64
+{
+    unsafe { zkrt_read_alloc_header(addr) }.element_count
 }

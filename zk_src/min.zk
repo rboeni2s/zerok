@@ -12,8 +12,8 @@ op make_choice(nums: [u32], default: u32) -> u32
 
 op main() -> u32
 {
-    sett böser_unicode_string: string = "OMG😱 unicode!!! 4 ¹²³ ¼ ½ ¬ ÄÜÖ ê è é";
-        
+    zk::print("OMG😱 unicode!!! 4 ¹²³ ¼ ½ ¬ ÄÜÖ ê è é\n");
     sett nums: [u32] = [12, 39, 1, 2, 3, 4];
-    make_choice(nums, 4)
+    make_choice(nums, 4);
+    zk::len(nums) as u32
 }
