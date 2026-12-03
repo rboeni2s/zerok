@@ -175,6 +175,9 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 }
 
                 IrChunk::CondJump { val, name } => self.emit_cond_jump(val, name)?,
+                IrChunk::SpillStore { value, slot } => self.emit_spill_store(value, *slot)?,
+                IrChunk::SpillLoad { reg, slot } => self.emit_spill_load(*reg, *slot)?,
+
                 IrChunk::MemAlloc { .. } =>
                 {
                     bail!(
@@ -182,8 +185,6 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                     )
                 }
 
-                // IrChunk::SpillStore { value, slot } => todo!(),
-                // IrChunk::SpillLoad { reg, slot } => todo!(),
                 _ => bail!("{name}: `{iic}` is not supported by the NASM emitter yet"),
             }
         }

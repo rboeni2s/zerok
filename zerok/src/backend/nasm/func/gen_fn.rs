@@ -14,7 +14,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail};
-use ir::IrTypedReg;
+use ir::{IrTypedReg, Slot};
 
 
 impl<'a, A: X86Arch> FuncEmitter<'a, A>
@@ -306,6 +306,34 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             .ins("test", &[comp_result.clone(), comp_result])
             .ins("jnz", &[Operand::Label(name.into())]);
 
+        Ok(())
+    }
+
+    pub(super) fn emit_spill_store(&mut self, value: &EnvEntry, slot: Slot) -> Result<()>
+    {
+        let (Src::Reg(reg), _) = self.src(value, Kind::Intern)?
+        else
+        {
+            bail!("Only registers are spilled, so {value:?} must be a register")
+        };
+
+        let mem = Mem::slot(&self.allocs.layout, slot);
+        self.emit_store(mem, reg, Width::B64);
+
+        Ok(())
+    }
+
+    pub(super) fn emit_spill_load(&mut self, reg: IrTypedReg<Kind>, slot: Slot) -> Result<()>
+    {
+        let dst = match self.dst(&reg)?
+        {
+            Some(Dst::Reg(dst)) => dst,
+            Some(Dst::Mem(_)) => bail!("Cant load a spill to memory ({reg:?})"),
+            None => return Ok(()),
+        };
+
+        let mem = Mem::slot(&self.allocs.layout, slot);
+        self.emit_load_into(dst, Src::Mem(mem), reg.kind)?;
         Ok(())
     }
 }
