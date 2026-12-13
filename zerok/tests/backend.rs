@@ -1,4 +1,4 @@
-use ir::{IrChunk, IrReg, IrTypedReg};
+use ir::{IrChunk, IrOp, IrReg, IrTypedReg};
 use zerok::annotator::{EnvEntry, Kind};
 use zerok::backend::{
     compile,
@@ -38,8 +38,13 @@ fn int(n: u64) -> EnvEntry
     EnvEntry::Atom(Atom::Int(n))
 }
 
+fn boolean(b: bool) -> EnvEntry
+{
+    EnvEntry::Atom(Atom::Bool(b))
+}
 
-/// mk[] wird zum aufruf der runtime, das zweite argument sagt, ob die elemente pointer sind
+
+/// mk[] wird zum aufruf der runtime: zkrt_alloc(elementgröße, anzahl, elemente sind pointer)
 #[test]
 fn mem_alloc_becomes_runtime_call()
 {
@@ -62,8 +67,8 @@ fn mem_alloc_becomes_runtime_call()
     assert_eq!(
         chunks,
         [
-            alloc(vec![r(300), int(0)], trk(256, ints)),
-            alloc(vec![int(4), int(1)], trk(257, vectors)),
+            alloc(vec![int(4), r(300), boolean(false)], trk(256, ints)),
+            alloc(vec![int(8), int(4), boolean(true)], trk(257, vectors)),
         ]
     );
 }
@@ -89,7 +94,7 @@ fn mem_alloc_into_global()
     assert_eq!(
         chunks,
         [
-            alloc(vec![int(3), int(0)], trk(400, rt_data)),
+            alloc(vec![int(8), int(3), boolean(false)], trk(400, rt_data)),
             IrChunk::Bind {
                 val: r(400),
                 reg: global,
@@ -145,7 +150,7 @@ fn nasm() -> Config
 }
 
 
-/// Instruktionen, die der emitter noch nicht kann, sind ein fehler und werden nicht still ausgelassen
+/// Instruktionen, die der emitter noch nicht kann (float operatoren), sind ein fehler und werden nicht still ausgelassen
 #[test]
 fn nasm_rejects_unsupported_instructions()
 {
@@ -153,17 +158,17 @@ fn nasm_rejects_unsupported_instructions()
         chunks: vec![
             IrChunk::Func {
                 name: "f".into(),
-                args: vec![],
+                args: vec![trk(256, Kind::F64), trk(257, Kind::F64)],
             },
-            IrChunk::Jump {
-                name: "zkl_f_0".into(),
+            IrChunk::Bin {
+                op: IrOp::Add,
+                lhs: r(256),
+                rhs: r(257),
+                reg: trk(258, Kind::F64),
             },
-            IrChunk::Label {
-                name: "zkl_f_0".into(),
-            },
-            IrChunk::Ret { val: r(0) },
+            IrChunk::Ret { val: r(258) },
         ],
-        regs: RegCounter::starting_at(256),
+        regs: RegCounter::starting_at(259),
     }];
 
     let err = compile(funcs, &nasm()).unwrap_err();
@@ -183,14 +188,17 @@ fn nasm_calls_the_runtime_for_mem_alloc()
         .position(|line| *line == format!("call    {ALLOC} wrt ..plt"))
         .unwrap_or_else(|| panic!("no call of the runtime:\n{asm}"));
 
-    assert!(lines[..call].contains(&"mov     edi, 2"), "{asm}");
-    assert!(lines[..call].contains(&"mov     esi, 0"), "{asm}");
+    // zkrt_alloc(elementgröße, anzahl, pointer): zwei i32 ohne pointer
+    assert!(lines[..call].contains(&"mov     edi, 4"), "{asm}");
+    assert!(lines[..call].contains(&"mov     esi, 2"), "{asm}");
+    assert!(lines[..call].contains(&"mov     edx, 0"), "{asm}");
     assert!(lines.contains(&format!("extern {ALLOC}").as_str()), "{asm}");
 }
 
 
 /// main() und f(), beide ohne parameter und rückgabewert (dafür braucht es noch `Bind`):
-/// das gerüst wird von nasm assembliert, von gcc als PIE gelinkt und läuft.
+/// das gerüst wird von nasm assembliert, ohne c runtime von ld als PIE gelinkt (das programm
+/// bringt sein eigenes `_start` mit) und läuft.
 /// Das laden von stack parametern prüft `backend::nasm::func::tests::prologue_and_epilogue`
 #[test]
 fn nasm_scaffolding_assembles_and_links()
@@ -201,9 +209,9 @@ fn nasm_scaffolding_assembles_and_links()
             .output()
             .is_err()
     };
-    if tool_missing("nasm") || tool_missing("gcc")
+    if tool_missing("nasm") || tool_missing("ld")
     {
-        eprintln!("nasm or gcc is missing, skipping");
+        eprintln!("nasm or ld is missing, skipping");
         return;
     }
 
@@ -256,11 +264,12 @@ fn nasm_scaffolding_assembles_and_links()
         .arg(&obj)
         .arg(&src));
 
-    // Ohne -no-pie: der code muss positionsunabhängig sein, warnungen von ld wären ein fehler
-    let link = run(std::process::Command::new("gcc")
-        .arg(&obj)
-        .arg("-o")
-        .arg(&exe));
+    // Statisch als PIE ohne dynamischen linker: absolute adressen im code wären ein fehler von
+    // ld, warnungen von ld ebenso
+    let link = run(std::process::Command::new("ld")
+        .args(["-pie", "--no-dynamic-linker", "-o"])
+        .arg(&exe)
+        .arg(&obj));
     assert!(
         link.stderr.is_empty(),
         "ld warned:\n{}",

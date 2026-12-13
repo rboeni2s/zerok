@@ -19,6 +19,7 @@
 
 
 mod gen_fn;
+mod gen_ops;
 
 
 use super::{
@@ -38,7 +39,7 @@ use crate::{
         reg_helper::GetRegR,
     },
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use ir::{IrChunk, IrTypedReg, Slot, ToIIC};
 use std::{collections::HashMap, marker::PhantomData};
 
@@ -49,6 +50,7 @@ const STACK_PARAMS_OFFSET: i64 = 16;
 
 
 /// Destination location of a value
+#[derive(Debug, Clone)]
 pub enum Dst
 {
     Reg(Reg),
@@ -57,6 +59,7 @@ pub enum Dst
 
 
 /// Source location of a value
+#[derive(Debug, Clone)]
 pub enum Src
 {
     Reg(Reg),
@@ -167,8 +170,17 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
 
                 IrChunk::Ret { .. } => self.epilogue(),
 
-                // IrChunk::Bin { op, lhs, rhs, reg } => todo!(),
-                // IrChunk::Una { op, arg, reg } => todo!(),
+                IrChunk::Bin { op, lhs, rhs, reg } =>
+                {
+                    self.emit_bin(*op, lhs, rhs, reg)
+                        .map_err(|err| anyhow!("{name}: `{iic}`: {err:#}"))?;
+                }
+                IrChunk::Una { op, arg, reg } =>
+                {
+                    self.emit_una(*op, arg, reg)
+                        .map_err(|err| anyhow!("{name}: `{iic}`: {err:#}"))?;
+                }
+
                 IrChunk::Jump { name } =>
                 {
                     self.asm.ins("jmp", &[Operand::Label(name.into())]);
@@ -184,8 +196,6 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                         "{name}: `{iic}` must be replaced by `lower_runtime_calls` before emitting"
                     )
                 }
-
-                _ => bail!("{name}: `{iic}` is not supported by the NASM emitter yet"),
             }
         }
 
@@ -775,7 +785,7 @@ mod tests
             },
         },
     };
-    use ir::IrReg;
+    use ir::{IrOp, IrReg};
 
     fn tr(reg: usize) -> IrTypedReg<Kind>
     {
@@ -1363,33 +1373,235 @@ mod tests
         assert!(err.to_string().contains("stack"), "{err}");
     }
 
-    #[test]
-    fn unsupported_chunks_are_errors()
+    /// The operands of an operator test: R1 -> rcx, R2 -> rsi (both of `kind`), R3 -> rbx
+    fn emit_ops(kind: Kind, chunks: Vec<IrChunk<EnvEntry, Kind>>) -> Vec<String>
     {
-        let func = FuncIr {
-            chunks: vec![
-                IrChunk::Func {
-                    name: "zk_f".into(),
-                    args: vec![],
-                },
-                IrChunk::Jump {
-                    name: "zkl_f_0".into(),
-                },
+        let lines = emit_with(
+            &[
+                (1, kind, gpr(SysV64Gpr::Rcx)),
+                (2, kind, gpr(SysV64Gpr::Rsi)),
             ],
-            regs: RegCounter::default(),
-        };
+            &[(3, gpr(SysV64Gpr::Rbx))],
+            chunks,
+        )
+        .unwrap();
 
-        let allocs = RegAllocations {
-            colors: HashMap::new(),
-            layout: FrameLayout::default(),
-            callee_saved: vec![],
-        };
+        normalized(lines)
+    }
 
-        let mut asm = Asm::default();
-        let err = FuncEmitter::<SysV64>::new(&func, &allocs, &Symbols::default(), &mut asm)
-            .emit()
-            .unwrap_err();
+    /// The lines with single spaces, so the expectations do not depend on the column width
+    fn normalized(lines: Vec<String>) -> Vec<String>
+    {
+        lines
+            .iter()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect()
+    }
 
-        assert!(err.to_string().contains("goto zkl_f_0"), "{err}");
+    fn reg(reg: usize) -> EnvEntry
+    {
+        EnvEntry::Register(reg)
+    }
+
+    fn int(n: u64) -> EnvEntry
+    {
+        EnvEntry::Atom(Atom::Int(n))
+    }
+
+    fn bin(op: IrOp, lhs: EnvEntry, rhs: EnvEntry, dst: usize, kind: Kind) -> IrChunk<EnvEntry, Kind>
+    {
+        IrChunk::Bin {
+            op,
+            lhs,
+            rhs,
+            reg: IrTypedReg {
+                reg: IrReg::R(dst),
+                kind,
+            },
+        }
+    }
+
+    fn una(op: IrOp, arg: EnvEntry, dst: usize, kind: Kind) -> IrChunk<EnvEntry, Kind>
+    {
+        IrChunk::Una {
+            op,
+            arg,
+            reg: IrTypedReg {
+                reg: IrReg::R(dst),
+                kind,
+            },
+        }
+    }
+
+    #[test]
+    fn add_into_destination()
+    {
+        let lines = emit_ops(Kind::I32, vec![bin(IrOp::Add, reg(1), reg(2), 3, Kind::I32)]);
+        assert_eq!(lines, ["mov ebx, ecx", "add ebx, esi"]);
+    }
+
+    #[test]
+    fn sub_into_right_operand_goes_through_scratch()
+    {
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Sub, reg(2), reg(1), 1, Kind::I64)]);
+        assert_eq!(lines, ["mov r11, rsi", "sub r11, rcx", "mov rcx, r11"]);
+    }
+
+    #[test]
+    fn commutative_into_right_operand_swaps()
+    {
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Add, reg(1), reg(2), 2, Kind::I64)]);
+        assert_eq!(lines, ["add rsi, rcx"]);
+    }
+
+    #[test]
+    fn sub_of_itself_in_place()
+    {
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Sub, reg(1), reg(1), 1, Kind::I64)]);
+        assert_eq!(lines, ["sub rcx, rcx"]);
+    }
+
+    #[test]
+    fn mul_and_bools()
+    {
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Mul, reg(1), int(5), 3, Kind::I64)]);
+        assert_eq!(lines, ["mov rbx, rcx", "imul rbx, 5"]);
+
+        let lines = emit_ops(Kind::Bool, vec![bin(IrOp::Or, reg(1), reg(2), 3, Kind::Bool)]);
+        assert_eq!(lines, ["mov ebx, ecx", "or ebx, esi"]);
+    }
+
+    /// At 32 bit only the lower half of a literal matters
+    #[test]
+    fn immediate_at_32_bit_is_reinterpreted()
+    {
+        let lines = emit_ops(
+            Kind::U32,
+            vec![bin(IrOp::Add, reg(1), int(u32::MAX.into()), 3, Kind::U32)],
+        );
+        assert_eq!(lines, ["mov ebx, ecx", "add ebx, -1"]);
+    }
+
+    #[test]
+    fn immediate_of_64_bit_goes_through_scratch()
+    {
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Sub, reg(1), int(5_000_000_000), 3, Kind::I64)],
+        );
+        assert_eq!(lines, ["mov r11, 5000000000", "mov rbx, rcx", "sub rbx, r11"]);
+
+        // Commutative: the immediate is loaded as the left operand
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Add, reg(1), int(5_000_000_000), 3, Kind::I64)],
+        );
+        assert_eq!(lines, ["mov rbx, 5000000000", "add rbx, rcx"]);
+    }
+
+    #[test]
+    fn result_into_global()
+    {
+        let lines = emit_ops(
+            Kind::I64,
+            vec![IrChunk::Bin {
+                op: IrOp::Add,
+                lhs: reg(1),
+                rhs: reg(2),
+                reg: IrTypedReg {
+                    reg: IrReg::G(7),
+                    kind: Kind::I64,
+                },
+            }],
+        );
+        assert_eq!(lines, ["mov r11, rcx", "add r11, rsi", "mov [rel zkg_7], r11"]);
+    }
+
+    #[test]
+    fn compare_signed()
+    {
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Lt, reg(1), reg(2), 3, Kind::Bool)]);
+        assert_eq!(lines, ["cmp rcx, rsi", "setl bl", "movzx ebx, bl"]);
+    }
+
+    /// `5 < x` becomes `x > 5`, unsigned
+    #[test]
+    fn compare_immediate_left_is_mirrored()
+    {
+        let lines = emit_ops(Kind::U32, vec![bin(IrOp::Lt, int(5), reg(1), 3, Kind::Bool)]);
+        assert_eq!(lines, ["cmp ecx, 5", "seta bl", "movzx ebx, bl"]);
+    }
+
+    #[test]
+    fn compare_of_literals_is_folded()
+    {
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Lte, int(3), int(2), 3, Kind::Bool)]);
+        assert_eq!(lines, ["mov ebx, 0"]);
+
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Neq, int(3), int(2), 3, Kind::Bool)]);
+        assert_eq!(lines, ["mov ebx, 1"]);
+    }
+
+    #[test]
+    fn div_signed()
+    {
+        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Div, reg(1), reg(2), 3, Kind::I64)]);
+        assert_eq!(lines, ["mov rax, rcx", "cqo", "idiv rsi", "mov rbx, rax"]);
+    }
+
+    #[test]
+    fn div_unsigned_by_immediate()
+    {
+        let lines = emit_ops(Kind::U32, vec![bin(IrOp::Div, reg(1), int(7), 3, Kind::U32)]);
+        assert_eq!(
+            lines,
+            ["mov r11d, 7", "mov eax, ecx", "xor edx, edx", "div r11d", "mov ebx, eax"]
+        );
+    }
+
+    /// `cqo` overwrites rdx, so the divisor is moved away first
+    #[test]
+    fn div_by_rdx_goes_through_scratch()
+    {
+        let lines = emit_with(
+            &[
+                (1, Kind::I32, gpr(SysV64Gpr::Rcx)),
+                (2, Kind::I32, gpr(SysV64Gpr::Rdx)),
+            ],
+            &[(3, gpr(SysV64Gpr::Rbx))],
+            vec![bin(IrOp::Div, reg(1), reg(2), 3, Kind::I32)],
+        )
+        .unwrap();
+
+        assert_eq!(
+            normalized(lines),
+            ["mov r11d, edx", "mov eax, ecx", "cdq", "idiv r11d", "mov ebx, eax"]
+        );
+    }
+
+    #[test]
+    fn unary_operators()
+    {
+        let lines = emit_ops(Kind::I64, vec![una(IrOp::Sub, reg(1), 3, Kind::I64)]);
+        assert_eq!(lines, ["mov rbx, rcx", "neg rbx"]);
+
+        let lines = emit_ops(Kind::Bool, vec![una(IrOp::Not, reg(1), 3, Kind::Bool)]);
+        assert_eq!(lines, ["mov ebx, ecx", "xor ebx, 1"]);
+    }
+
+    #[test]
+    fn float_operators_are_not_supported_yet()
+    {
+        let err = emit_with(
+            &[
+                (1, Kind::F64, xmm(SysV64Xmm::Xmm1)),
+                (2, Kind::F64, xmm(SysV64Xmm::Xmm2)),
+            ],
+            &[(3, xmm(SysV64Xmm::Xmm3))],
+            vec![bin(IrOp::Add, reg(1), reg(2), 3, Kind::F64)],
+        )
+        .unwrap_err();
+
+        assert!(err.to_string().contains("not supported"), "{err}");
     }
 }
