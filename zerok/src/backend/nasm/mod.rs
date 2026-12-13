@@ -1,4 +1,4 @@
-//! NASM assembly for x86-64 targets
+//! NASM assembly for x86-64 targets.
 //!
 //! ```text
 //! default rel                     addresses of labels are relative to rip
@@ -38,12 +38,12 @@ use symbols::Symbols;
 use writer::Asm;
 
 
-/// An architecture with the x86-64 register files, so its colors can be named in NASM
+/// An architecture with the x86-64 register files, whose colors have names in NASM.
 pub trait X86Arch: Arch<Gpr = SysV64Gpr, Float = SysV64Xmm> {}
 impl<A: Arch<Gpr = SysV64Gpr, Float = SysV64Xmm>> X86Arch for A {}
 
 
-/// The NASM source of the whole program: every function with its register allocation
+/// Returns the NASM source of the whole program.
 pub fn emit<A: X86Arch>(funcs: &[(&FuncIr, &RegAllocations)]) -> anyhow::Result<String>
 {
     let symbols = Symbols::collect(funcs.iter().map(|&(func, _)| func));
@@ -62,7 +62,8 @@ pub fn emit<A: X86Arch>(funcs: &[(&FuncIr, &RegAllocations)]) -> anyhow::Result<
 }
 
 
-/// `default rel`, the start of `.text` and the visibility of the symbols
+/// Writes `default rel`, the start of `.text`, the visibility of the symbols and the entry point
+/// `_start`.
 fn header(asm: &mut Asm, symbols: &Symbols)
 {
     asm.directive("default rel").blank().section(".text");
@@ -98,7 +99,7 @@ fn header(asm: &mut Asm, symbols: &Symbols)
 }
 
 
-/// The data sections after the code
+/// Writes the data sections after the code.
 fn data(asm: &mut Asm, symbols: &Symbols)
 {
     if !symbols.globals.is_empty()

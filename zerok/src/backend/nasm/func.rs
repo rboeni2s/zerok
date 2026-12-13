@@ -1,4 +1,4 @@
-//! The NASM code of a single function
+//! The NASM code of a single function.
 //!
 //! ```text
 //! zk_f:                                   Func
@@ -45,7 +45,7 @@ use std::{collections::HashMap, marker::PhantomData};
 
 
 /// Offset of the first parameter passed on the stack relative to `rbp`:
-/// above the saved `rbp` and the return address (SysV64)
+/// above the saved `rbp` and the return address (SysV64).
 const STACK_PARAMS_OFFSET: i64 = 16;
 
 
@@ -69,7 +69,7 @@ pub enum Src
 }
 
 
-/// Writes the code of one function into an [`Asm`]
+/// Writes the code of one function into an [`Asm`].
 pub struct FuncEmitter<'a, A>
 {
     func: &'a FuncIr,
@@ -77,7 +77,7 @@ pub struct FuncEmitter<'a, A>
     symbols: &'a Symbols,
     asm: &'a mut Asm,
 
-    /// The kind of every register written in the function
+    /// The kind of every register written in the function.
     kinds: HashMap<RegNum, Kind>,
 
     _arch: PhantomData<A>,
@@ -86,6 +86,7 @@ pub struct FuncEmitter<'a, A>
 
 impl<'a, A: X86Arch> FuncEmitter<'a, A>
 {
+    /// Creates an emitter that writes the code of `func` into `asm`.
     pub fn new(
         func: &'a FuncIr,
         allocs: &'a RegAllocations,
@@ -93,11 +94,11 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         asm: &'a mut Asm,
     ) -> Self
     {
-        let kinds = func
-            .chunks
-            .iter()
-            .flat_map(|chunk| chunk.cfg_def_kinds())
-            .collect();
+        let mut kinds = HashMap::new();
+        for chunk in &func.chunks
+        {
+            kinds.extend(chunk.cfg_def_kinds());
+        }
 
         Self {
             func,
@@ -109,7 +110,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         }
     }
 
-    /// Writes the function
+    /// Writes the function.
     pub fn emit(mut self) -> anyhow::Result<()>
     {
         let Some(IrChunk::Func { name, args }) = self.func.chunks.first()
@@ -123,13 +124,17 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             let iic = chunk.to_iic();
             let iic = iic.trim();
 
-            // The IIC of each instruction as a comment, so the code can be traced back.
-            // Not for `Func` (the label says it all) and `Frame` (its IIC are the spill arrays of the ice machine)
+            // `Func` needs no IIC comment next to its label, the IIC of `Frame` are the spill
+            // arrays of the ice machine
             if !matches!(chunk, IrChunk::Func { .. } | IrChunk::Frame { .. })
             {
-                for line in iic.lines().filter(|line| !line.trim().is_empty())
+                for line in iic.lines()
                 {
-                    self.asm.comment(line.trim());
+                    let line = line.trim();
+                    if !line.is_empty()
+                    {
+                        self.asm.comment(line);
+                    }
                 }
             }
 
@@ -210,7 +215,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
     /// Gpr <- Imm      mov     eax, 42             NASM picks the encoding (movabs for large ones)
     /// Gpr <- Mem      mov     eax, [rel zkg_256]  the register gives the size
     /// Xmm <- Mem      movsd   xmm0, [rel zkg_256]
-    /// Gpr <- Addr     lea     rax, [rel zk_g]                 label of this program
+    /// Gpr <- Addr     lea     rax, [rel zk_g]                 label within this program
     ///                 mov     rax, [rel ice_print wrt ..got]  extern symbol
     /// ```
     fn emit_load_into(&mut self, dst: Reg, src: Src, kind: Kind) -> Result<()>
@@ -620,9 +625,9 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         Ok(())
     }
 
-    /// The prologue at the `Frame` of the function (right after its `Func`).
+    /// Emits the prologue at the `Frame` of the function (right after its `Func`).
     ///
-    /// It only uses immediates, `rbp` and `rsp`: the parameters still are in their registers
+    /// It only uses immediates, `rbp` and `rsp`: the parameters still are in their registers.
     fn prologue(&mut self, params: &[IrTypedReg<Kind>]) -> anyhow::Result<()>
     {
         let layout = self.allocs.layout;
@@ -638,7 +643,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 &[rsp, Operand::Imm(layout.frame_size(saved.len()) as i64)],
             );
 
-        // Header: the number of pointer slots, the gc reads it in every frame
+        // The gc reads the number of pointer slots from the header of every frame
         let header = Mem::base(SysV64Gpr::FRAME_POINTER, -8).sized(Width::B64);
         self.asm.ins(
             "mov",
@@ -656,8 +661,10 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         {
             let slot = Mem::base(SysV64Gpr::FRAME_POINTER, layout.saved_offset(i));
             let reg = Reg::of::<A>(class, color);
-            self.asm
-                .ins(store_mnemonic(reg), &[slot.into(), reg.sized(Width::B64)]);
+            self.asm.ins(
+                load_mnemonic(reg, Width::B64),
+                &[slot.into(), reg.sized(Width::B64)],
+            );
         }
 
         self.load_stack_params(params)
@@ -672,15 +679,18 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
     {
         // The positions count only the parameters with a register class, like the copies of the
         // calling convention do (see `spill::convention`)
-        let with_class: Vec<_> = params
-            .iter()
-            .filter(|param| A::class_of(param.kind).is_some())
-            .collect();
-
-        let classes: Vec<_> = with_class
-            .iter()
-            .filter_map(|param| A::class_of(param.kind))
-            .collect();
+        let mut with_class = Vec::new();
+        let mut classes = Vec::new();
+        for param in params
+        {
+            let Some(class) = A::class_of(param.kind)
+            else
+            {
+                continue;
+            };
+            with_class.push(param);
+            classes.push(class);
+        }
 
         for (param, loc) in with_class.into_iter().zip(A::param_loc(&classes))
         {
@@ -705,7 +715,9 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         Ok(())
     }
 
-    /// The epilogue at a `Ret`. The return value already is in its register (calling convention)
+    /// Emits the epilogue at a `Ret`.
+    ///
+    /// The return value already is in its register (calling convention).
     fn epilogue(&mut self)
     {
         let layout = self.allocs.layout;
@@ -723,7 +735,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         self.asm.ins("leave", &[]).ins("ret", &[]);
     }
 
-    /// The machine register of the virtual register `reg`
+    /// Returns the machine register of the virtual register `reg`.
     fn reg(&self, reg: RegNum) -> anyhow::Result<Reg>
     {
         let &(class, color) = self
@@ -748,22 +760,21 @@ fn scratch_reg<A: X86Arch>(src_kind: Kind) -> Reg
 }
 
 
-/// The move from memory into `reg` for a value of `width` bits
+/// Returns the move between `reg` and memory for a value of `width` bits.
 fn load_mnemonic(reg: Reg, width: Width) -> &'static str
 {
-    match (reg, width)
+    match reg
     {
-        (Reg::Gpr(_), _) => "mov",
-        (Reg::Xmm(_), Width::B32) => "movss",
-        (Reg::Xmm(_), _) => "movsd",
+        Reg::Gpr(_) => "mov",
+        Reg::Xmm(_) =>
+        {
+            match width
+            {
+                Width::B32 => "movss",
+                Width::B8 | Width::B16 | Width::B64 => "movsd",
+            }
+        }
     }
-}
-
-
-/// The move of a whole register (64 bit) into memory
-fn store_mnemonic(reg: Reg) -> &'static str
-{
-    load_mnemonic(reg, Width::B64)
 }
 
 
@@ -1408,7 +1419,13 @@ mod tests
         EnvEntry::Atom(Atom::Int(n))
     }
 
-    fn bin(op: IrOp, lhs: EnvEntry, rhs: EnvEntry, dst: usize, kind: Kind) -> IrChunk<EnvEntry, Kind>
+    fn bin(
+        op: IrOp,
+        lhs: EnvEntry,
+        rhs: EnvEntry,
+        dst: usize,
+        kind: Kind,
+    ) -> IrChunk<EnvEntry, Kind>
     {
         IrChunk::Bin {
             op,
@@ -1436,38 +1453,56 @@ mod tests
     #[test]
     fn add_into_destination()
     {
-        let lines = emit_ops(Kind::I32, vec![bin(IrOp::Add, reg(1), reg(2), 3, Kind::I32)]);
+        let lines = emit_ops(
+            Kind::I32,
+            vec![bin(IrOp::Add, reg(1), reg(2), 3, Kind::I32)],
+        );
         assert_eq!(lines, ["mov ebx, ecx", "add ebx, esi"]);
     }
 
     #[test]
     fn sub_into_right_operand_goes_through_scratch()
     {
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Sub, reg(2), reg(1), 1, Kind::I64)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Sub, reg(2), reg(1), 1, Kind::I64)],
+        );
         assert_eq!(lines, ["mov r11, rsi", "sub r11, rcx", "mov rcx, r11"]);
     }
 
     #[test]
     fn commutative_into_right_operand_swaps()
     {
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Add, reg(1), reg(2), 2, Kind::I64)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Add, reg(1), reg(2), 2, Kind::I64)],
+        );
         assert_eq!(lines, ["add rsi, rcx"]);
     }
 
     #[test]
     fn sub_of_itself_in_place()
     {
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Sub, reg(1), reg(1), 1, Kind::I64)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Sub, reg(1), reg(1), 1, Kind::I64)],
+        );
         assert_eq!(lines, ["sub rcx, rcx"]);
     }
 
     #[test]
     fn mul_and_bools()
     {
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Mul, reg(1), int(5), 3, Kind::I64)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Mul, reg(1), int(5), 3, Kind::I64)],
+        );
         assert_eq!(lines, ["mov rbx, rcx", "imul rbx, 5"]);
 
-        let lines = emit_ops(Kind::Bool, vec![bin(IrOp::Or, reg(1), reg(2), 3, Kind::Bool)]);
+        let lines = emit_ops(
+            Kind::Bool,
+            vec![bin(IrOp::Or, reg(1), reg(2), 3, Kind::Bool)],
+        );
         assert_eq!(lines, ["mov ebx, ecx", "or ebx, esi"]);
     }
 
@@ -1489,7 +1524,10 @@ mod tests
             Kind::I64,
             vec![bin(IrOp::Sub, reg(1), int(5_000_000_000), 3, Kind::I64)],
         );
-        assert_eq!(lines, ["mov r11, 5000000000", "mov rbx, rcx", "sub rbx, r11"]);
+        assert_eq!(
+            lines,
+            ["mov r11, 5000000000", "mov rbx, rcx", "sub rbx, r11"]
+        );
 
         // Commutative: the immediate is loaded as the left operand
         let lines = emit_ops(
@@ -1514,13 +1552,19 @@ mod tests
                 },
             }],
         );
-        assert_eq!(lines, ["mov r11, rcx", "add r11, rsi", "mov [rel zkg_7], r11"]);
+        assert_eq!(
+            lines,
+            ["mov r11, rcx", "add r11, rsi", "mov [rel zkg_7], r11"]
+        );
     }
 
     #[test]
     fn compare_signed()
     {
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Lt, reg(1), reg(2), 3, Kind::Bool)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Lt, reg(1), reg(2), 3, Kind::Bool)],
+        );
         assert_eq!(lines, ["cmp rcx, rsi", "setl bl", "movzx ebx, bl"]);
     }
 
@@ -1528,34 +1572,55 @@ mod tests
     #[test]
     fn compare_immediate_left_is_mirrored()
     {
-        let lines = emit_ops(Kind::U32, vec![bin(IrOp::Lt, int(5), reg(1), 3, Kind::Bool)]);
+        let lines = emit_ops(
+            Kind::U32,
+            vec![bin(IrOp::Lt, int(5), reg(1), 3, Kind::Bool)],
+        );
         assert_eq!(lines, ["cmp ecx, 5", "seta bl", "movzx ebx, bl"]);
     }
 
     #[test]
     fn compare_of_literals_is_folded()
     {
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Lte, int(3), int(2), 3, Kind::Bool)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Lte, int(3), int(2), 3, Kind::Bool)],
+        );
         assert_eq!(lines, ["mov ebx, 0"]);
 
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Neq, int(3), int(2), 3, Kind::Bool)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Neq, int(3), int(2), 3, Kind::Bool)],
+        );
         assert_eq!(lines, ["mov ebx, 1"]);
     }
 
     #[test]
     fn div_signed()
     {
-        let lines = emit_ops(Kind::I64, vec![bin(IrOp::Div, reg(1), reg(2), 3, Kind::I64)]);
+        let lines = emit_ops(
+            Kind::I64,
+            vec![bin(IrOp::Div, reg(1), reg(2), 3, Kind::I64)],
+        );
         assert_eq!(lines, ["mov rax, rcx", "cqo", "idiv rsi", "mov rbx, rax"]);
     }
 
     #[test]
     fn div_unsigned_by_immediate()
     {
-        let lines = emit_ops(Kind::U32, vec![bin(IrOp::Div, reg(1), int(7), 3, Kind::U32)]);
+        let lines = emit_ops(
+            Kind::U32,
+            vec![bin(IrOp::Div, reg(1), int(7), 3, Kind::U32)],
+        );
         assert_eq!(
             lines,
-            ["mov r11d, 7", "mov eax, ecx", "xor edx, edx", "div r11d", "mov ebx, eax"]
+            [
+                "mov r11d, 7",
+                "mov eax, ecx",
+                "xor edx, edx",
+                "div r11d",
+                "mov ebx, eax"
+            ]
         );
     }
 
@@ -1575,7 +1640,13 @@ mod tests
 
         assert_eq!(
             normalized(lines),
-            ["mov r11d, edx", "mov eax, ecx", "cdq", "idiv r11d", "mov ebx, eax"]
+            [
+                "mov r11d, edx",
+                "mov eax, ecx",
+                "cdq",
+                "idiv r11d",
+                "mov ebx, eax"
+            ]
         );
     }
 

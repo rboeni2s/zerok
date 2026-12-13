@@ -1,4 +1,4 @@
-//! Copies for the calling convention
+//! Copies for the calling convention.
 //!
 //! The calling convention wants function parameters, call arguments, call results and return
 //! values in specific machine registers. Forcing a virtual register into such a register for its
@@ -55,7 +55,11 @@ pub fn insert_convention_copies<A: Arch>(
 )
 {
     // Cache the kind for every virtual register
-    let kinds: HashMap<RegNum, Kind> = chunks.iter().flat_map(|c| c.cfg_def_kinds()).collect();
+    let mut kinds = HashMap::new();
+    for chunk in chunks.iter()
+    {
+        kinds.extend(chunk.cfg_def_kinds());
+    }
 
     // returns a new and unused virtual register
     let fresh = |kind: Kind| {
@@ -142,7 +146,18 @@ pub fn insert_convention_copies<A: Arch>(
                 out.push(chunk);
             }
 
-            _ => out.push(chunk),
+            IrChunk::Bin { .. }
+            | IrChunk::Una { .. }
+            | IrChunk::Bind { .. }
+            | IrChunk::Label { .. }
+            | IrChunk::Jump { .. }
+            | IrChunk::CondJump { .. }
+            | IrChunk::MemAlloc { .. }
+            | IrChunk::MemWrite { .. }
+            | IrChunk::MemRead { .. }
+            | IrChunk::SpillStore { .. }
+            | IrChunk::SpillLoad { .. }
+            | IrChunk::Frame { .. } => out.push(chunk),
         }
     }
 
@@ -169,18 +184,32 @@ pub fn pinned_regs<A: Arch>(
     {
         IrChunk::Func { args, .. } =>
         {
-            pinned_params::<A>(args.iter().map(|arg| A::class_of(arg.kind)))
-                .into_iter()
-                .filter_map(|(i, (class, color))| Some((args[i].get_r_reg_of()?, class, color)))
-                .collect()
+            let mut pinned = Vec::new();
+            for (i, (class, color)) in
+                pinned_params::<A>(args.iter().map(|arg| A::class_of(arg.kind)))
+            {
+                let Some(r) = args[i].get_r_reg_of()
+                else
+                {
+                    continue;
+                };
+                pinned.push((r, class, color));
+            }
+            pinned
         }
 
         IrChunk::Call { args, reg, .. } =>
         {
-            let mut pinned: Vec<_> = pinned_params::<A>(args.iter().map(class_of))
-                .into_iter()
-                .filter_map(|(i, (class, color))| Some((args[i].get_r_reg_of()?, class, color)))
-                .collect();
+            let mut pinned = Vec::new();
+            for (i, (class, color)) in pinned_params::<A>(args.iter().map(class_of))
+            {
+                let Some(r) = args[i].get_r_reg_of()
+                else
+                {
+                    continue;
+                };
+                pinned.push((r, class, color));
+            }
 
             if let Some(r) = reg.get_r_reg_of()
                 && let Some(class) = A::class_of(reg.kind)
@@ -194,49 +223,70 @@ pub fn pinned_regs<A: Arch>(
 
         IrChunk::Ret { val } =>
         {
-            val.get_r_reg_of()
-                .zip(class_of(val))
-                .and_then(|(r, class)| Some((r, class, return_color::<A>(class)?)))
-                .into_iter()
-                .collect()
+            let (Some(r), Some(class)) = (val.get_r_reg_of(), class_of(val))
+            else
+            {
+                return vec![];
+            };
+            let Some(color) = return_color::<A>(class)
+            else
+            {
+                return vec![];
+            };
+            vec![(r, class, color)]
         }
 
-        _ => vec![],
+        IrChunk::Bin { .. }
+        | IrChunk::Una { .. }
+        | IrChunk::Bind { .. }
+        | IrChunk::Label { .. }
+        | IrChunk::Jump { .. }
+        | IrChunk::CondJump { .. }
+        | IrChunk::MemAlloc { .. }
+        | IrChunk::MemWrite { .. }
+        | IrChunk::MemRead { .. }
+        | IrChunk::SpillStore { .. }
+        | IrChunk::SpillLoad { .. }
+        | IrChunk::Frame { .. } => vec![],
     }
 }
 
 
-/// The positions of all parameters with a class (`None` = needs no register), that are passed in a
-/// register, together with that register (class and color).
+/// Returns the positions of all parameters with a class (`None` = needs no register) that are
+/// passed in a register, together with that register (class and color).
 ///
 /// Parameters without a class do not count for the positions.
 fn pinned_params<A: Arch>(
     classes: impl IntoIterator<Item = Option<RegClass>>,
 ) -> Vec<(usize, (RegClass, Color))>
 {
-    let with_class: Vec<(usize, RegClass)> = classes
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, class)| Some((i, class?)))
-        .collect();
+    let mut positions = Vec::new();
+    let mut with_class = Vec::new();
+    for (i, class) in classes.into_iter().enumerate()
+    {
+        let Some(class) = class
+        else
+        {
+            continue;
+        };
+        positions.push(i);
+        with_class.push(class);
+    }
 
-    let locations = A::param_loc(&with_class.iter().map(|&(_, c)| c).collect::<Vec<_>>());
-
-    with_class
-        .into_iter()
-        .zip(locations)
-        .filter_map(|((i, _), loc)| {
-            match loc
-            {
-                ParamLoc::Reg { class, color } => Some((i, (class, color))),
-                ParamLoc::Stack(_) => None,
-            }
-        })
-        .collect()
+    let mut pinned = Vec::new();
+    for (i, loc) in positions.into_iter().zip(A::param_loc(&with_class))
+    {
+        match loc
+        {
+            ParamLoc::Reg { class, color } => pinned.push((i, (class, color))),
+            ParamLoc::Stack(_) => (),
+        }
+    }
+    pinned
 }
 
 
-/// The color of the return register of `class` on `A`
+/// Returns the color of the return register of `class` on `A`.
 pub fn return_color<A: Arch>(class: RegClass) -> Option<Color>
 {
     fn of<F: RegFile>() -> Option<Color>
@@ -252,7 +302,8 @@ pub fn return_color<A: Arch>(class: RegClass) -> Option<Color>
 }
 
 
-/// Whether a written register (e.g. the result of a call) lives in a machine register on `A`
+/// Returns whether a written register (e.g. the result of a call) lives in a machine register on
+/// `A`.
 fn needs_register<A: Arch>(reg: &IrTypedReg<Kind>) -> bool
 {
     matches!(reg.reg, IrReg::R(_)) && A::class_of(reg.kind).is_some()
@@ -272,8 +323,8 @@ pub fn entry_kind(entry: &EnvEntry, kinds: &HashMap<RegNum, Kind>) -> Option<Kin
         // Adressen von funktionen und labels
         EnvEntry::Label(_) => Some(Kind::Intern),
 
-        // TODO: Der kind eines globalen registers steht nicht im operanden.
-        // Bisher halten globals nur interne daten (runtime data), sind also adressen
+        // Der kind eines globalen registers steht nicht im operanden. Bisher halten globals nur
+        // interne daten (runtime data), sind also adressen
         EnvEntry::Global(_) => Some(Kind::Intern),
     }
 }

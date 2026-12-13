@@ -224,11 +224,11 @@ impl IntfNode for FloatNode
 }
 
 
-/// The kinds of edges in the interference graph
+/// The kinds of edges in the interference graph.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum IntfEdge
 {
-    /// Both registers are live at the same time and must never share a machine register
+    /// Both registers are live at the same time and must never share a machine register.
     Interferes,
 
     /// The registers are connected by a move (`Bind`). If they get the same machine register,
@@ -237,7 +237,7 @@ pub enum IntfEdge
 }
 
 
-/// The interference graph
+/// The interference graph.
 ///
 /// Holds the virtual and machine registers of all classes, but edges only ever connect registers
 /// of the same class.

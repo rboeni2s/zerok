@@ -1,6 +1,6 @@
 #![allow(unused)]
 
-//! Operands of x86-64 instructions in NASM syntax
+//! Operands of x86-64 instructions in NASM syntax.
 //!
 //! ```text
 //! Operand::Gpr(Rax, Width::B32)              eax
@@ -34,7 +34,7 @@ use std::fmt::{self, Display};
 /// It can not collide with a zk function (`zk_`), a label (`zkl_`) or the runtime (`zkrt_`).
 pub const GLOBAL_PREFIX: &str = "zkg_";
 
-/// The label of the global register `G{reg}`
+/// Returns the label of the global register `G{reg}`.
 pub fn global_label(reg: usize) -> String
 {
     format!("{GLOBAL_PREFIX}{reg}")
@@ -58,7 +58,7 @@ pub enum Width
 
 impl Width
 {
-    /// The width of a value of `kind` in a register, `None` if it needs no register.
+    /// Returns the width of a value of `kind` in a register, `None` if it needs no register.
     ///
     /// `bool` lives in 32 bit as `0` or `1`: `setcc` writes 8 bit, the emitter extends it
     /// with `movzx`. `char` is a unicode codepoint (32 bit).
@@ -72,6 +72,7 @@ impl Width
         }
     }
 
+    /// Returns the width in bytes.
     pub fn bytes(self) -> u8
     {
         match self
@@ -83,7 +84,7 @@ impl Width
         }
     }
 
-    /// The size specifier of a memory operand (`qword [rbp - 8]`)
+    /// Returns the size specifier of a memory operand (`qword [rbp - 8]`).
     pub fn nasm_size(self) -> &'static str
     {
         match self
@@ -99,7 +100,7 @@ impl Width
 
 impl SysV64Gpr
 {
-    /// The NASM name of the register for an access of `width` bits (`rax`/`eax`/`ax`/`al`)
+    /// Returns the NASM name of the register for an access of `width` bits (`rax`/`eax`/`ax`/`al`).
     pub fn name(self, width: Width) -> &'static str
     {
         use SysV64Gpr::*;
@@ -137,7 +138,7 @@ impl SysV64Gpr
 
 impl SysV64Xmm
 {
-    /// The NASM name of the register (`xmm0`), the same for 32 and 64 bit floats
+    /// Returns the NASM name of the register (`xmm0`), the same for 32 and 64 bit floats.
     pub fn name(self) -> &'static str
     {
         use SysV64Xmm::*;
@@ -165,7 +166,7 @@ impl SysV64Xmm
 }
 
 
-/// A machine register of either class
+/// A machine register of either class.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Reg
 {
@@ -176,8 +177,9 @@ pub enum Reg
 
 impl Reg
 {
-    /// The machine register of `color` in the register file of `class` on `A`
-    /// (e.g. from `RegAllocations::colors`)
+    /// Returns the machine register of `color` in the register file of `class` on `A`.
+    ///
+    /// The color comes from `RegAllocations::colors`, for example.
     pub fn of<A>(class: RegClass, color: Color) -> Self
     where
         A: Arch<Gpr = SysV64Gpr, Float = SysV64Xmm>,
@@ -189,7 +191,8 @@ impl Reg
         }
     }
 
-    /// The operand to access this register with `width` bits.
+    /// Returns the operand to access this register with `width` bits.
+    ///
     /// The width only matters for general purpose registers.
     pub fn sized(self, width: Width) -> Operand
     {
@@ -202,7 +205,7 @@ impl Reg
 }
 
 
-/// The base of a memory operand
+/// The base of a memory operand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemBase
 {
@@ -213,31 +216,31 @@ pub enum MemBase
     Rel(String),
 
     /// `[rel label wrt ..got]`: the entry of `label` in the global offset table, it holds the
-    /// address of an extern symbol (position independent code)
+    /// address of an extern symbol (position independent code).
     Got(String),
 }
 
 
-/// A memory operand: `size [base + index*scale + disp]`
+/// A memory operand: `size [base + index*scale + disp]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mem
 {
     pub base: MemBase,
 
-    /// Index register and scale (1, 2, 4 or 8), only with a register base
+    /// Index register and scale (1, 2, 4 or 8), only with a register base.
     pub index: Option<(SysV64Gpr, u8)>,
 
     pub disp: i64,
 
-    /// The size specifier, needed when no register operand tells NASM the size
-    /// (e.g. `mov qword [rbp - 8], 0`)
+    /// The size specifier, needed when no register operand gives NASM the size
+    /// (`mov qword [rbp - 8], 0`).
     pub size: Option<Width>,
 }
 
 
 impl Mem
 {
-    /// `[base + disp]`
+    /// Creates the operand `[base + disp]`.
     pub fn base(base: SysV64Gpr, disp: i64) -> Self
     {
         Self {
@@ -248,7 +251,7 @@ impl Mem
         }
     }
 
-    /// `[base + index*scale + disp]`
+    /// Creates the operand `[base + index*scale + disp]`.
     pub fn indexed(base: SysV64Gpr, index: SysV64Gpr, scale: u8, disp: i64) -> Self
     {
         debug_assert!(matches!(scale, 1 | 2 | 4 | 8), "invalid scale {scale}");
@@ -260,7 +263,7 @@ impl Mem
         }
     }
 
-    /// `[rel label]`
+    /// Creates the operand `[rel label]`.
     pub fn rel(label: impl Into<String>) -> Self
     {
         Self {
@@ -271,7 +274,8 @@ impl Mem
         }
     }
 
-    /// `[rel label wrt ..got]`, the address of the extern symbol `label` is read from there
+    /// Creates the operand `[rel label wrt ..got]`, the entry that holds the address of the
+    /// extern symbol `label`.
     pub fn got(label: impl Into<String>) -> Self
     {
         Self {
@@ -280,19 +284,19 @@ impl Mem
         }
     }
 
-    /// The global register `G{reg}`: `[rel zkg_{reg}]`
+    /// Creates the operand of the global register `G{reg}`: `[rel zkg_{reg}]`.
     pub fn global(reg: usize) -> Self
     {
         Self::rel(global_label(reg))
     }
 
-    /// The stack slot `slot` of the spill code: `[rbp + offset]`
+    /// Creates the operand of the spill code stack slot `slot`: `[rbp + offset]`.
     pub fn slot(layout: &FrameLayout, slot: Slot) -> Self
     {
         Self::base(SysV64Gpr::FRAME_POINTER, layout.offset(slot))
     }
 
-    /// The same operand with the size specifier `width`
+    /// Returns the same operand with the size specifier `width`.
     pub fn sized(self, width: Width) -> Self
     {
         Self {
@@ -343,16 +347,17 @@ impl Display for Mem
 }
 
 
-/// An operand of an instruction
+/// An operand of an instruction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operand
 {
-    /// A general purpose register, accessed with `width` bits
+    /// A general purpose register, accessed with `width` bits.
     Gpr(SysV64Gpr, Width),
 
     Xmm(SysV64Xmm),
 
-    /// An immediate. Most instructions only take 32 bit (sign extended), see [`Operand::fits_imm32`]
+    /// An immediate. Most instructions only take 32 bit (sign extended), see
+    /// [`Operand::fits_imm32`].
     Imm(i64),
 
     Mem(Mem),
@@ -364,15 +369,17 @@ pub enum Operand
     Label(String),
 
     /// `label wrt ..plt`: the target of a `call` to an extern function, through the procedure
-    /// linkage table (position independent code)
+    /// linkage table (position independent code).
     Plt(String),
 }
 
 
 impl Operand
 {
-    /// The immediate of a literal, `None` for floats (they live in `.rodata`) and literals that
-    /// need no register (`Atom::Nop`) or are no immediate (`Atom::Str`, strings are built on the heap)
+    /// Returns the immediate of a literal.
+    ///
+    /// Returns `None` for floats (they live in `.rodata`) and literals that need no register
+    /// (`Atom::Nop`) or are no immediate (`Atom::Str`, strings are built on the heap).
     pub fn imm_of(atom: &Atom) -> Option<Self>
     {
         match atom
@@ -385,21 +392,25 @@ impl Operand
         }
     }
 
-    /// Whether this is an immediate, that most instructions accept directly (sign extended 32 bit).
+    /// Returns whether this is an immediate that most instructions accept directly (sign extended
+    /// 32 bit).
+    ///
     /// Larger immediates only work with `mov r64, imm64`.
     pub fn fits_imm32(&self) -> bool
     {
         matches!(self, Self::Imm(imm) if i32::try_from(*imm).is_ok())
     }
 
-    /// The same operand with `width` bits, for general purpose registers and memory operands
+    /// Returns the same operand with `width` bits.
+    ///
+    /// Only general purpose registers and memory operands change.
     pub fn sized(self, width: Width) -> Self
     {
         match self
         {
             Self::Gpr(reg, _) => Self::Gpr(reg, width),
             Self::Mem(mem) => Self::Mem(mem.sized(width)),
-            other => other,
+            other @ (Self::Xmm(_) | Self::Imm(_) | Self::Label(_) | Self::Plt(_)) => other,
         }
     }
 }

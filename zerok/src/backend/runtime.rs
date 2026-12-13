@@ -29,7 +29,7 @@ pub const ALLOC: &str = "zkrt_alloc";
 ///                             G256: &intern = R9
 /// ```
 ///
-/// and every call of a builtin (`ice_print`) is renamed to its runtime symbol (`zkrt_print`):
+/// and every call of a builtin (`ice_print`, `ice_len`) is renamed to its runtime symbol (`zkrt_print`, `zkrt_len`):
 ///
 /// ```text
 /// R4: none = call ice_print(R3)       R4: none = call zkrt_print(R3)

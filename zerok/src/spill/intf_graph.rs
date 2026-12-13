@@ -24,21 +24,24 @@ pub fn register_classes<A: Arch>(chunks: &[IrChunk<EnvEntry, Kind>]) -> HashMap<
 {
     let mut classes = HashMap::new();
 
-    for (reg, kind) in chunks.iter().flat_map(|c| c.cfg_def_kinds())
+    for chunk in chunks
     {
-        let Some(class) = A::class_of(kind)
-        else
+        for (reg, kind) in chunk.cfg_def_kinds()
         {
-            continue;
-        };
+            let Some(class) = A::class_of(kind)
+            else
+            {
+                continue;
+            };
 
-        let prev = classes.insert(reg, class);
+            let prev = classes.insert(reg, class);
 
-        // Wird ein register einmal als int und einmal als float geschrieben ist das ein codegen bug
-        debug_assert!(
-            prev.is_none_or(|prev| prev == class),
-            "register {reg} is written as {prev:?} and {class:?}"
-        );
+            // Wird ein register einmal als int und einmal als float geschrieben ist das ein codegen bug
+            debug_assert!(
+                prev.is_none_or(|prev| prev == class),
+                "register {reg} is written as {prev:?} and {class:?}"
+            );
+        }
     }
 
     classes
@@ -95,7 +98,20 @@ pub fn build_interference_graph<A: Arch>(liveness: &Liveness) -> graph_setup::In
         let move_src = match chunk
         {
             IrChunk::Bind { val, .. } => val.get_r_reg_of(),
-            _ => None,
+            IrChunk::Bin { .. }
+            | IrChunk::Una { .. }
+            | IrChunk::Func { .. }
+            | IrChunk::Call { .. }
+            | IrChunk::Ret { .. }
+            | IrChunk::Label { .. }
+            | IrChunk::Jump { .. }
+            | IrChunk::CondJump { .. }
+            | IrChunk::MemAlloc { .. }
+            | IrChunk::MemWrite { .. }
+            | IrChunk::MemRead { .. }
+            | IrChunk::SpillStore { .. }
+            | IrChunk::SpillLoad { .. }
+            | IrChunk::Frame { .. } => None,
         };
 
         // Move kanten für das coalescing merken...

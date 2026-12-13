@@ -1,6 +1,8 @@
+//! The compiler backends and the passes each of them runs.
+//!
 //! ```text
-//! IIC           color_and_spill::<A>                           -> to_iic
-//! NASM<A>       lower_runtime_calls -> lower_global_memory -> color_and_spill::<A> -> emit
+//! IIC     =>                                                color_and_spill::<A> -> to_iic
+//! NASM<A> =>  lower_runtime_calls -> lower_global_memory -> color_and_spill::<A> -> emit
 //! ```
 
 
@@ -37,7 +39,7 @@ use runtime::lower_runtime_calls;
 use std::collections::{BTreeSet, HashMap};
 
 
-/// Runs the backend chosen in `config` on the ir of all functions and returns its output
+/// Runs the backend chosen in `config` on the ir of all functions and returns its output.
 pub fn compile(mut funcs: Vec<FuncIr>, config: &Config) -> anyhow::Result<String>
 {
     match config.backend
@@ -46,16 +48,19 @@ pub fn compile(mut funcs: Vec<FuncIr>, config: &Config) -> anyhow::Result<String
         {
             if let Some(target) = allocate_for
             {
-                funcs.iter_mut().for_each(|func| {
+                for func in &mut funcs
+                {
                     RegAllocations::new(target, func, config);
-                });
+                }
             }
 
-            Ok(funcs
-                .into_iter()
-                .flat_map(|func| func.chunks)
-                .collect::<Vec<_>>()
-                .to_iic())
+            let mut chunks = Vec::new();
+            for func in funcs
+            {
+                chunks.extend(func.chunks);
+            }
+
+            Ok(chunks.to_iic())
         }
 
         Backend::Nasm(target) =>
@@ -80,24 +85,25 @@ pub fn compile(mut funcs: Vec<FuncIr>, config: &Config) -> anyhow::Result<String
 }
 
 
-/// The result of the register allocation of a single function, as the emitter needs it
+/// The result of the register allocation of a single function, as the emitter needs it.
 pub struct RegAllocations
 {
-    /// The class and color of every virtual register that lives in a machine register
+    /// The class and color of every virtual register that lives in a machine register.
     pub colors: HashMap<RegNum, (RegClass, Color)>,
 
-    /// The stack slots of the spill code
+    /// The stack slots of the spill code.
     pub layout: FrameLayout,
 
     /// The callee saved machine registers the function uses, sorted.
-    /// The prologue saves and the epilogue restores them
+    ///
+    /// The prologue saves and the epilogue restores them.
     pub callee_saved: Vec<(RegClass, Color)>,
 }
 
 
 impl RegAllocations
 {
-    /// The register allocation of `target` for a single function
+    /// Runs the register allocation of `target` for a single function.
     fn new(target: Target, func: &mut FuncIr, config: &Config) -> Self
     {
         match target
@@ -112,19 +118,22 @@ impl RegAllocations
         }
     }
 
-    /// Reads the colors from the colored `graph` of architecture `A`
+    /// Reads the colors from the colored `graph` of architecture `A`.
     fn from_graph<A: Arch>(graph: &IntfGraph, layout: FrameLayout) -> Self
     {
         let mut colors = HashMap::new();
         collect_colors::<GprNode>(graph, &mut colors);
         collect_colors::<FloatNode>(graph, &mut colors);
 
-        // Every color in use, that is callee saved in its register file
         let used: BTreeSet<(RegClass, Color)> = colors.values().copied().collect();
-        let callee_saved = used
-            .into_iter()
-            .filter(|&(class, color)| callee_saved_colors::<A>(class).contains(&color))
-            .collect();
+        let mut callee_saved = Vec::new();
+        for (class, color) in used
+        {
+            if callee_saved_colors::<A>(class).contains(&color)
+            {
+                callee_saved.push((class, color));
+            }
+        }
 
         Self {
             colors,
@@ -138,7 +147,8 @@ impl RegAllocations
 /// Puts the color of every virtual register of class `N` into `colors`.
 ///
 /// # Panics
-/// If a virtual register has no color...
+///
+/// Panics if a virtual register has no color.
 fn collect_colors<N: IntfNode>(graph: &IntfGraph, colors: &mut HashMap<RegNum, (RegClass, Color)>)
 {
     for node in graph.variants::<N>()
@@ -159,15 +169,17 @@ fn collect_colors<N: IntfNode>(graph: &IntfGraph, colors: &mut HashMap<RegNum, (
 }
 
 
-/// The colors of all callee saved registers of `class` on `A`
+/// Returns the colors of all callee saved registers of `class` on `A`.
 fn callee_saved_colors<A: Arch>(class: RegClass) -> Vec<Color>
 {
     fn of<F: RegFile>() -> Vec<Color>
     {
-        F::CALLEE_SAVED
-            .iter()
-            .filter_map(|&reg| F::color_of(reg))
-            .collect()
+        let mut colors = Vec::new();
+        for &reg in F::CALLEE_SAVED
+        {
+            colors.extend(F::color_of(reg));
+        }
+        colors
     }
 
     match class
@@ -194,7 +206,8 @@ mod tests
     }
 
     /// f(R256): R257 = g(R256); R258 = R256 + R257; return R258
-    /// -- R256 lebt über den call und landet in einem callee-saved register
+    ///
+    /// R256 lebt über den call und landet in einem callee-saved register
     #[test]
     fn reg_allocations_of_call()
     {

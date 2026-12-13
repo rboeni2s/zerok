@@ -19,7 +19,7 @@ use ir::IrChunk;
 use std::collections::{HashMap, HashSet};
 
 
-/// Determines the register colors and possibly their spilling
+/// Determines the register colors and spills registers where needed.
 ///
 /// First inserts the copies of the calling convention of `A`, then
 /// colors the graph and inserts spill code until no register is spilled anymore
@@ -33,7 +33,8 @@ use std::collections::{HashMap, HashSet};
 /// With `config.debug_graphs` the graph of every round is saved.
 ///
 /// # Panics
-/// If an instruction needs more registers of a class at the same time than `A` has
+///
+/// Panics if an instruction needs more registers of a class at the same time than `A` has,
 /// because then spilling can never succeed.
 pub fn color_and_spill<A: Arch>(
     func_chunk: &mut Vec<IrChunk<EnvEntry, Kind>>,

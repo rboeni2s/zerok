@@ -1,8 +1,9 @@
-//! Tests of the register allocation: liveness and interference graph
+//! Tests of the register allocation: liveness, interference graph, precoloring and spilling.
 
-use ir::{IrChunk, IrOp, IrReg, IrTypedReg};
+use ir::{IrChunk, IrOp, IrReg, IrTypedReg, Slot};
 use std::collections::{BTreeSet, HashMap};
 use zerok::annotator::{EnvEntry, Kind};
+use zerok::config::Config;
 use zerok::parser::atom::Atom;
 use zerok::spill::arch::target::{SysV64, SysV64Gpr, SysV64Xmm};
 use zerok::spill::arch::{Arch, EmptyFile, ParamLoc, RegFile};
@@ -10,10 +11,12 @@ use zerok::spill::cfg::{CfgRegs, cfg_successors, split_functions};
 use zerok::spill::convention::insert_convention_copies;
 use zerok::spill::intf_graph::{precolor, register_classes};
 use zerok::spill::reg_helper::counter_after;
+use zerok::spill::spill_code::insert_spill_code;
 use zerok::spill::{
     CmdIdx,
     Color,
     FloatNode,
+    FrameLayout,
     GprNode,
     IntfEdge,
     IntfEntries,
@@ -25,6 +28,8 @@ use zerok::spill::{
     RegClass,
     RegNum,
     build_interference_graph,
+    check_allocatable,
+    color_and_spill,
     neighbours,
 };
 
@@ -349,7 +354,8 @@ fn interference_move_exception()
 
 
 /// f(R1): R2 = R1; R1 = R1 + 1; return R1 + R2
-/// -- R1 wird überschrieben, während die kopie R2 noch lebt
+///
+/// R1 wird überschrieben, während die kopie R2 noch lebt
 #[test]
 fn interference_constrained_move()
 {
@@ -385,7 +391,7 @@ fn interference_constrained_move()
 }
 
 
-/// f(R1, R2): return 0 -- unbenutzte parameter interferieren trotzdem
+/// f(R1, R2): return 0. Unbenutzte parameter interferieren trotzdem
 #[test]
 fn interference_params()
 {
@@ -407,7 +413,8 @@ fn interference_params()
 
 
 /// f(R1: i64, R2: f64): R3 = R1 + R1; R4 = R2 * R2; return g(R3, R4, R2)
-/// -- int und float register leben gleichzeitig, interferieren aber nie miteinander
+///
+/// Int und float register leben gleichzeitig, interferieren aber nie miteinander
 #[test]
 fn interference_classes()
 {
@@ -615,7 +622,8 @@ impl Arch for SoftFloat
 
 
 /// f(R1: i64, R2: f64): return g(R1, R2)
-/// -- auf soft-float landen floats in der gpr-datei und interferieren mit den ints
+///
+/// Auf soft-float landen floats in der gpr-datei und interferieren mit den ints
 #[test]
 fn interference_classes_by_arch()
 {
@@ -694,9 +702,6 @@ fn phys_nodes()
     assert_eq!(r0.id().virt(), Some(RegNum(0)));
     assert_eq!(NodeId::from(RegNum(0)), v(0));
 }
-
-
-// --- Vorfärbung ---
 
 
 /// `chunks` mit den kopien der aufrufkonvention (SysV64), frische register hinter dem höchsten
@@ -778,7 +783,8 @@ fn precolor_phys_nodes()
 
 
 /// f(R1: i64, R2: f64, R3: i64, R4..R9: i64)
-/// -- gpr und float zählen getrennt, ab dem 7. gpr parameter geht es auf den stack
+///
+/// Gpr und float zählen getrennt, ab dem 7. gpr parameter geht es auf den stack
 #[test]
 fn convention_func_params()
 {
@@ -848,7 +854,8 @@ fn convention_func_params()
 
 
 /// f(R1): R2 = g(R1); R3 = R1 + R2; return R3
-/// -- R1 lebt über den call und darf in keinem caller-saved register liegen
+///
+/// R1 lebt über den call und darf in keinem caller-saved register liegen
 #[test]
 fn convention_call()
 {
@@ -936,7 +943,8 @@ fn convention_call()
 
 
 /// f(R1: f64): R2 = g(1, 2.0, R1); return R2
-/// -- literale werden ebenfalls in ihr register kopiert
+///
+/// Literale werden ebenfalls in ihr register kopiert
 #[test]
 fn convention_call_literal_args()
 {
@@ -1056,7 +1064,8 @@ fn assert_valid_coloring<N: IntfNode>(graph: &IntfGraph)
 
 
 /// f(R1, R2): R3 = g(R2, R1); R4 = R1 + R3; return R4
-/// -- die parameter werden vertauscht weitergegeben, R1 lebt über den call.
+///
+/// Die parameter werden vertauscht weitergegeben, R1 lebt über den call.
 /// Mit reinen hinweisen hätte R1 rdi bekommen und das argument in rsi wäre falsch gewesen
 #[test]
 fn convention_swapped_args()
@@ -1126,16 +1135,6 @@ fn convention_swapped_args()
 }
 
 
-// ---------------------------------------------------------------------------------------------
-// Spilling
-// ---------------------------------------------------------------------------------------------
-
-use ir::Slot;
-use zerok::config::Config;
-use zerok::spill::spill_code::insert_spill_code;
-use zerok::spill::{FrameLayout, check_allocatable, color_and_spill};
-
-
 /// Pointer- und wert-slots werden getrennt gezählt, pointer liegen direkt unter dem header
 #[test]
 fn frame_layout_separates_pointers()
@@ -1159,7 +1158,7 @@ fn frame_layout_separates_pointers()
 }
 
 
-/// f(R256): R257 = R256 * R256; ret R257 -- mit R256 ausgelagert
+/// f(R256): R257 = R256 * R256; ret R257, mit R256 ausgelagert
 #[test]
 fn spill_code_load_before_store_after()
 {
@@ -1261,7 +1260,7 @@ fn spill_code_pointer_slot()
 }
 
 
-/// f(R256): `values` produkte von R256, erst danach aufsummiert -- alle leben gleichzeitig
+/// f(R256): `values` produkte von R256, erst danach aufsummiert, alle leben gleichzeitig
 fn pressure_chunks(values: usize) -> Vec<IrChunk<EnvEntry, Kind>>
 {
     let mut chunks = vec![IrChunk::Func {
@@ -1383,7 +1382,8 @@ fn color_and_spill_inserts_empty_frame()
 
 
 /// f(R1): R2 = <adresse von g>; R3 = call R2(R1); return R3
-/// -- das ziel eines indirekten calls ist ein operand: es lebt bis zum call und darf sich kein
+///
+/// Das ziel eines indirekten calls ist ein operand: es lebt bis zum call und darf sich kein
 /// register mit den argumenten teilen
 #[test]
 fn indirect_call_target_is_live()
@@ -1440,7 +1440,7 @@ fn indirect_call_target_is_live()
 }
 
 
-/// f(R1: kind, R2: kind): R3 = R1 / R2; R4 = R3 + R1; return R4 -- R1 lebt über die division
+/// f(R1: kind, R2: kind): R3 = R1 / R2; R4 = R3 + R1; return R4. R1 lebt über die division
 fn div_chunks(kind: Kind) -> Vec<IrChunk<EnvEntry, Kind>>
 {
     vec![

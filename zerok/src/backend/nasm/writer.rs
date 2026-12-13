@@ -1,6 +1,6 @@
 #![allow(unused)]
 
-//! A text buffer for NASM source, so every line is formatted the same way
+//! A text buffer for NASM source with a uniform line format.
 //!
 //! ```text
 //! section .text           asm.section(".text")
@@ -15,11 +15,11 @@ use super::operand::Operand;
 use std::fmt::Write;
 
 
-/// Column of the first operand, mnemonics are padded to it
+/// Column of the first operand, mnemonics are padded to it.
 const OPERAND_COLUMN: usize = 8;
 
 
-/// Collects the lines of a NASM source file
+/// Collects the lines of a NASM source file.
 #[derive(Debug, Default)]
 pub struct Asm
 {
@@ -29,25 +29,26 @@ pub struct Asm
 
 impl Asm
 {
-    /// `section name`, e.g. `.text`, `.bss` or `.rodata`
+    /// Writes `section name`, e.g. `.text`, `.bss` or `.rodata`.
     pub fn section(&mut self, name: &str) -> &mut Self
     {
         self.line(format_args!("section {name}"))
     }
 
-    /// A directive or data line without indentation, e.g. `default rel` or `extern ice_print`
+    /// Writes a directive or data line without indentation, e.g. `default rel` or
+    /// `extern ice_print`.
     pub fn directive(&mut self, text: &str) -> &mut Self
     {
         self.line(format_args!("{text}"))
     }
 
-    /// `name:`
+    /// Writes the label `name:`.
     pub fn label(&mut self, name: &str) -> &mut Self
     {
         self.line(format_args!("{name}:"))
     }
 
-    /// An instruction: `    mnemonic op1, op2`
+    /// Writes an instruction: `    mnemonic op1, op2`.
     pub fn ins(&mut self, mnemonic: &str, operands: &[Operand]) -> &mut Self
     {
         if operands.is_empty()
@@ -66,20 +67,20 @@ impl Asm
         self.line(format_args!("    {mnemonic:<pad$} {operands}"))
     }
 
-    /// `    ; text`
+    /// Writes the comment `    ; text`.
     pub fn comment(&mut self, text: &str) -> &mut Self
     {
         self.line(format_args!("    ; {text}"))
     }
 
-    /// An empty line
+    /// Writes an empty line.
     pub fn blank(&mut self) -> &mut Self
     {
         self.out.push('\n');
         self
     }
 
-    /// The finished source
+    /// Returns the finished source.
     pub fn finish(self) -> String
     {
         self.out

@@ -69,7 +69,8 @@ impl Kind
         }
     }
 
-    /// The size of a value of this kind in bytes, `None` if it has no runtime representation.
+    /// Returns the size of a value of this kind in bytes, `None` if it has no runtime
+    /// representation.
     ///
     /// `bool` is stored in 32 bit as `0` or `1`, `char` is a unicode codepoint (32 bit).
     pub fn byte_size(self) -> Option<usize>

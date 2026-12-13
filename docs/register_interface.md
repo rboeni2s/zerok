@@ -1,6 +1,14 @@
 # Entwurf: Register-Interface für die Färbung
 
-Status: Entwurf, noch nicht umgesetzt. Baut auf dem Interferenzgraphen in `zerok/src/spill/` auf.
+Status: Umgesetzt in `zerok/src/spill/arch/` und `zerok/src/spill/intf_graph/`. Im Code heißen
+einige Teile anders:
+
+| Entwurf | Code |
+|---|---|
+| `ALLOCATABLE`, `K` | `RegFile::USEABLE`, `RegFile::COLORS` |
+| `Arch::Int` | `Arch::Gpr` |
+| `arg_locations`, `ArgLoc` | `Arch::param_loc`, `ParamLoc` |
+| `IntNode` | `GprNode` |
 
 ## Ziel
 
@@ -51,7 +59,7 @@ impl RegFile for SysV64Gpr { type Reg = Self; /* … */ }
 impl RegFile for SysV64Xmm { type Reg = Self; /* … */ }
 ```
 
-`K` ist die Zahl der **vergebbaren** Register, nicht aller Register. Nicht in `ALLOCATABLE`
+`K` ist die Zahl der vergebbaren Register, nicht aller Register. Nicht in `ALLOCATABLE`
 gehören:
 
 - `rsp`, der Stack-Pointer
@@ -147,7 +155,7 @@ Knotentyp und einen neuen assoziierten Typ in `Arch`. Fehlt eines davon, kompili
 
 `NodeColor` speichert weiter ein einfaches `Color`. Ganz typsicher würde es erst mit einem
 `Color<F: RegFile>` im Knoten. Dann wäre aber der ganze Graph generisch über die Architektur.
-Eine Farbe ist ohnehin nur ein Index **innerhalb** der Datei ihres Knotens. Solange sie nur über
+Eine Farbe ist ohnehin nur ein Index innerhalb der Datei ihres Knotens. Solange sie nur über
 `N::File<A>` in ein Register übersetzt wird, landet sie nicht in der falschen Datei.
 
 Empfehlung: `Color` als Newtype `struct Color(usize)` statt als Alias. Dann lassen sich Farben
@@ -174,7 +182,7 @@ Daraus leitet ein generischer Durchlauf über den IR die Vorfärbung ab:
 | `Ret` bzw. `Reserved::Return` | `RETURN` der Klasse |
 | jedes Register in `out[n] \ def[n]` an einem `Call` | interferiert mit allen `CALLER_SAVED` seiner Klasse |
 
-**Umsetzung (`zerok/src/spill/convention.rs`):** Die virtuellen Register selbst werden nicht
+Umsetzung (`zerok/src/spill/convention.rs`): Die virtuellen Register selbst werden nicht
 vorgefärbt, denn dann gälte die Bedingung für ihre ganze Lebenszeit. Ein Parameter in `rdi`, der als
 zweites Argument (`rsi`) weitergegeben wird, oder zwei Call-Ergebnisse in `rax`, die gleichzeitig
 leben, wären dann nicht färbbar. Bloße Move-Kanten als Hinweis reichen aber auch nicht: Kann die
@@ -242,7 +250,7 @@ Lösung: Die Architektur entscheidet über die Klasse (`Arch::class_of`), nicht 
 // Soft-Float: None => None,  _ => Some(Int)
 ```
 
-Ein Knotentyp steht damit für eine **Registerdatei**, nicht für eine Art von Wert. Auf
+Ein Knotentyp steht damit für eine Registerdatei, nicht für eine Art von Wert. Auf
 Soft-Float werden Floats zu `IntNode`s, interferieren korrekt mit den Ints, und es gibt keinen
 einzigen `FloatNode`. Treffendere Namen wären `GprNode` und `FprNode`.
 
@@ -261,27 +269,27 @@ Folge für den Code: `register_classes` und `build_interference_graph` werden ge
 | Befehle wollen bestimmte Register | `idiv`, Shift | Vorfärbung |
 
 Registerpaare und Überlappungen brechen die Regel „Grad < K heißt sicher färbbar“, weil ein Knoten
-mehr als eine Farbe belegt. Statt den Allokator dafür zu erweitern, werden diese Fälle **vor** der
+mehr als eine Farbe belegt. Statt den Allokator dafür zu erweitern, werden diese Fälle vor der
 Allokation beseitigt:
 
-1. **Legalisierung:** Ein Durchlauf vor der Liveness spaltet Werte auf, die nicht in ein Register
+1. Legalisierung: Ein Durchlauf vor der Liveness spaltet Werte auf, die nicht in ein Register
    passen (`i64` auf 32 Bit wird zu zwei 32-Bit-Registern). Soft-Float-Rechnungen werden hier zu
    Aufrufen von Bibliotheksfunktionen.
-2. **Eingeschränkte Registermengen:** Bei überlappenden Dateien nur eine Breite in `ALLOCATABLE`
+2. Eingeschränkte Registermengen: Bei überlappenden Dateien nur eine Breite in `ALLOCATABLE`
    aufnehmen, zum Beispiel auf ARM32 nur die `d`-Register.
-3. **Vorfärbung** für Befehle mit festen Registern.
+3. Vorfärbung für Befehle mit festen Registern.
 
 Der Allokator sieht dann nur gleichförmige Klassen.
 
 ## Offene Fragen
 
-- ~~**Schlüssel der Maschinenregister im Graphen**~~ **Entschieden:** Der Graph verwendet
+- ~~Schlüssel der Maschinenregister im Graphen~~ Entschieden: Der Graph verwendet
   `enum NodeId { Virt(RegNum), Phys(RegClass, Color) }` als Schlüssel. Die Klasse gehört mit in
   den Schlüssel, weil eine Farbe allein mehrdeutig ist (`Color(0)` ist `rax` und `xmm0`). Knoten
   für Maschinenregister entstehen nur über `N::phys(color)`, das die Klasse aus `N::CLASS` nimmt
   und den Knoten mit seiner eigenen Farbe vorfärbt. Der Bereich `0..256` wird dafür nicht
   gebraucht.
-- **`Reserved::Return`:** Das ist im Grunde schon ein vorgefärbter Knoten (`RETURN` der Klasse)
+- `Reserved::Return`: Das ist im Grunde schon ein vorgefärbter Knoten (`RETURN` der Klasse)
   und könnte mit der Vorfärbung als Sonderfall entfallen.
 
 ## Reihenfolge der Umsetzung

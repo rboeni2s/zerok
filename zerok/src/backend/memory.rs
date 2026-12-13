@@ -1,4 +1,4 @@
-//! Lowering of memory accesses for backends of real machines
+//! Lowering of memory accesses for backends of real machines.
 //!
 //! A memory access on x86 needs its base address in a register. A base in a global (`G`)
 //! register lives in memory itself, the emitter would need a scratch register for it and a
@@ -35,7 +35,7 @@ use ir::{IrChunk, IrReg, IrTypedReg};
 
 
 /// Copies the global bases and results of all memory accesses of a single function into fresh
-/// registers (see the [module](self) documentation)
+/// registers (see the [module](self) documentation).
 pub fn lower_global_memory(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &RegCounter)
 {
     let mut out = Vec::with_capacity(chunks.len());
@@ -86,7 +86,7 @@ pub fn lower_global_memory(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
                         register_of(tmp)
                     }
 
-                    base => base,
+                    base @ (EnvEntry::Register(_) | EnvEntry::Atom(_) | EnvEntry::Label(_)) => base,
                 };
 
                 let offset = lower_global_offset(offset, regs, &mut out);
@@ -111,7 +111,19 @@ pub fn lower_global_memory(chunks: &mut Vec<IrChunk<EnvEntry, Kind>>, regs: &Reg
                 }
             }
 
-            chunk => out.push(chunk),
+            chunk @ (IrChunk::Bin { .. }
+            | IrChunk::Una { .. }
+            | IrChunk::Bind { .. }
+            | IrChunk::Func { .. }
+            | IrChunk::Call { .. }
+            | IrChunk::Ret { .. }
+            | IrChunk::Label { .. }
+            | IrChunk::Jump { .. }
+            | IrChunk::CondJump { .. }
+            | IrChunk::MemAlloc { .. }
+            | IrChunk::SpillStore { .. }
+            | IrChunk::SpillLoad { .. }
+            | IrChunk::Frame { .. }) => out.push(chunk),
         }
     }
 
@@ -143,7 +155,7 @@ fn lower_global_offset(
 }
 
 
-/// A fresh register of `kind`
+/// Returns a fresh register of `kind`.
 fn fresh(regs: &RegCounter, kind: Kind) -> IrTypedReg<Kind>
 {
     IrTypedReg {
@@ -153,7 +165,7 @@ fn fresh(regs: &RegCounter, kind: Kind) -> IrTypedReg<Kind>
 }
 
 
-/// `reg = G{global}`
+/// Returns the move `reg = G{global}`.
 fn copy_of_global(global: usize, reg: IrTypedReg<Kind>) -> IrChunk<EnvEntry, Kind>
 {
     IrChunk::Bind {
@@ -163,7 +175,7 @@ fn copy_of_global(global: usize, reg: IrTypedReg<Kind>) -> IrChunk<EnvEntry, Kin
 }
 
 
-/// The operand of the fresh register `reg`
+/// Returns the operand of the fresh register `reg`.
 fn register_of(reg: IrTypedReg<Kind>) -> EnvEntry
 {
     match reg.reg
@@ -174,7 +186,7 @@ fn register_of(reg: IrTypedReg<Kind>) -> EnvEntry
 }
 
 
-/// The kind of a register holding the base address of a `MemWrite`, whose base has `kind`.
+/// Returns the kind of a register holding the base address of a `MemWrite`, whose base has `kind`.
 ///
 /// The ir generation always writes the kind of the vector (a reference) as the kind of the base,
 /// the NASM emitter derives the kind of the element from it and rejects other kinds.

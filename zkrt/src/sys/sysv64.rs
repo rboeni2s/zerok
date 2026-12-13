@@ -4,11 +4,11 @@
 use core::arch::naked_asm;
 
 // see /usr/include/bits/mman-linux.h
-const PROT_READ:     u64 = 1 << 0;
-const PROT_WRITE:    u64 = 1 << 1;
+pub const PROT_READ:     u64 = 1 << 0;
+pub const PROT_WRITE:    u64 = 1 << 1;
 
-const MAP_PRIVATE:   u64 = 1 << 1;
-const MAP_ANONYMOUS: u64 = 1 << 5;
+pub const MAP_PRIVATE:   u64 = 1 << 1;
+pub const MAP_ANONYMOUS: u64 = 1 << 5;
 
 
 /// mmap syscall

@@ -139,14 +139,14 @@ op join(values: [i32]) -> string
 op main() -> u32
 {
     sett values: [i32] = [39, -7, 1024, 0, 5, 42, -128, 5, 9, 1, 100, 3];
-    sett len: u64 = 12;
 
-    zk::print("Vor dem Sortieren:");
+    zk::print("Vor dem Sortieren:\n");
     zk::print(join(values));
 
-    zk::print("\nNach dem Sortieren:");
+    zk::print("\nNach dem Sortieren:\n");
     quicksort(values);
     zk::print(join(values));
+    zk::print("\n");
 
     0
 }

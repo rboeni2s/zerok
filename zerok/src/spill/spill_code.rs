@@ -19,12 +19,31 @@ use std::collections::{HashMap, HashSet};
 ///
 /// Frame layout below `rbp`:
 /// ```text
-/// [rbp-8]            number of pointer slots (header, read by the gc)
+/// [rbp-8]            number of pointer slots N
 /// [rbp-16]           pointer slot 0
 /// ...
 /// [rbp-8(N+1)]       pointer slot N-1
 /// ...                value slots
 /// ...                saved callee saved registers (see `saved_offset`)
+/// ```
+///
+/// The stack could look like this:
+/// ```text
+/// [rbp+...]  Stack-Contents of
+///            the previous function
+///            & caller saved
+///
+/// [rbp+8]    Return Addr          R
+/// [rbp]      old rbp              R (G?)
+/// [rbp-8]    2                    RG
+/// [rbp-16]   Ptr(0)               RG
+/// [rbp-24]   Ptr(1)               RG
+/// [rbp-32]   Val(0)               C
+/// [rbp-40]   Val(1)               C  
+/// [rbp-48]   Val(2)               C
+/// [rbp-56]   rbx (callee saved)   C
+/// [rbp-64]   Padding (Header-Size 8*7 = 56, padded to 64)
+/// [rsp]      Stackpointer of this function RC
 /// ```
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FrameLayout
@@ -36,7 +55,7 @@ pub struct FrameLayout
 
 impl FrameLayout
 {
-    /// Reserves a new slot for a value of kind `kind`
+    /// Reserves a new slot for a value of kind `kind`.
     pub fn alloc(&mut self, kind: Kind) -> Slot
     {
         if kind.is_heap_ref()
@@ -51,7 +70,7 @@ impl FrameLayout
         }
     }
 
-    /// The offset of `slot` relative to `rbp` (the header lives at -8)
+    /// Returns the offset of `slot` relative to `rbp` (the header lives at -8).
     pub fn offset(&self, slot: Slot) -> i64
     {
         let index = match slot
@@ -72,7 +91,7 @@ impl FrameLayout
         }
     }
 
-    /// The bytes needed below `rbp` for the header and all slots
+    /// Returns the bytes needed below `rbp` for the header and all slots.
     pub fn size(&self) -> usize
     {
         8 * (1 + self.ptr_slots + self.val_slots)
@@ -107,20 +126,27 @@ pub fn insert_spill_code(
 {
     // Cache the kind (type) of each virtual register, because this information is needed later...
     let mut kinds: HashMap<RegNum, Kind> = HashMap::new();
-    for (reg, kind) in chunks.iter().flat_map(|c| c.cfg_def_kinds())
+    for chunk in chunks.iter()
     {
-        let prev = kinds.insert(reg, kind);
+        for (reg, kind) in chunk.cfg_def_kinds()
+        {
+            let prev = kinds.insert(reg, kind);
 
-        // Assert that no virtual register is used as both pointer and value register.
-        // This should not really happen, because that would be a codegen bug...
-        debug_assert!(
-            prev.is_none_or(|prev| prev.is_heap_ref() == kind.is_heap_ref()),
-            "register {reg} is written as {prev:?} and {kind:?}"
-        );
+            // Assert that no virtual register is used as both pointer and value register.
+            // This should not really happen, because that would be a codegen bug...
+            debug_assert!(
+                prev.is_none_or(|prev| prev.is_heap_ref() == kind.is_heap_ref()),
+                "register {reg} is written as {prev:?} and {kind:?}"
+            );
+        }
     }
 
     // Map all NodeIDs from the graph back to a virtual register number...
-    let mut spill_list: Vec<RegNum> = spills.iter().filter_map(|id| id.virt()).collect();
+    let mut spill_list = Vec::new();
+    for id in spills
+    {
+        spill_list.extend(id.virt());
+    }
     // ...and sort the spill_list so that it is stable and not dependent on the order in which it was colored
     spill_list.sort();
 
@@ -129,13 +155,12 @@ pub fn insert_spill_code(
     //
     // The decision to store the register contents in the pointer or in the value area of the frame is
     // made by FrameLayout::alloc
-    let slots: HashMap<RegNum, (Slot, Kind)> = spill_list
-        .into_iter()
-        .map(|reg| {
-            let kind = kinds[&reg];
-            (reg, (layout.alloc(kind), kind))
-        })
-        .collect();
+    let mut slots = HashMap::new();
+    for reg in spill_list
+    {
+        let kind = kinds[&reg];
+        slots.insert(reg, (layout.alloc(kind), kind));
+    }
 
     // Fresh registers continue the counter of the function, so they never collide with its registers
     let fresh = || RegNum(regs.next());
@@ -160,38 +185,44 @@ pub fn insert_spill_code(
         for reg in uses
         {
             // Check if this reg has an assigned spill slot on the stack?
-            if let Some(&(slot, kind)) = slots.get(&reg)
+            let Some(&(slot, kind)) = slots.get(&reg)
+            else
             {
-                let tmp = fresh(); // Get a new unused virtual register
+                continue;
+            };
 
-                // Now change all reads of reg to reads of temp
-                rename_uses(&mut chunk, reg, tmp);
+            let tmp = fresh(); // Get a new unused virtual register
 
-                // insert an instruction that loads the spilled reg into temp
-                // this will happen before the modified instruction is pushed into out
-                // so that tmp contains the correct data
-                out.push(IrChunk::SpillLoad {
-                    reg: typed(tmp, kind),
-                    slot,
-                });
-                temps.insert(tmp);
-            }
+            // Now change all reads of reg to reads of temp
+            rename_uses(&mut chunk, reg, tmp);
+
+            // insert an instruction that loads the spilled reg into temp
+            // this will happen before the modified instruction is pushed into out
+            // so that tmp contains the correct data
+            out.push(IrChunk::SpillLoad {
+                reg: typed(tmp, kind),
+                slot,
+            });
+            temps.insert(tmp);
         }
 
         // Now write every spilled register, that this function writes back to its slot
         let mut stores = vec![];
         for reg in chunk.cfg_def()
         {
-            if let Some(&(slot, _)) = slots.get(&reg)
+            let Some(&(slot, _)) = slots.get(&reg)
+            else
             {
-                let tmp = fresh();
-                rename_def(&mut chunk, reg, tmp);
-                stores.push(IrChunk::SpillStore {
-                    value: EnvEntry::Register(tmp.0),
-                    slot,
-                });
-                temps.insert(tmp);
-            }
+                continue;
+            };
+
+            let tmp = fresh();
+            rename_def(&mut chunk, reg, tmp);
+            stores.push(IrChunk::SpillStore {
+                value: EnvEntry::Register(tmp.0),
+                slot,
+            });
+            temps.insert(tmp);
         }
 
         out.push(chunk);
@@ -212,7 +243,7 @@ fn typed(reg: RegNum, kind: Kind) -> IrTypedReg<Kind>
 }
 
 
-/// Replaces every read of `from` in `chunk` by `to`
+/// Replaces every read of `from` in `chunk` by `to`.
 fn rename_uses(chunk: &mut IrChunk<EnvEntry, Kind>, from: RegNum, to: RegNum)
 {
     let rename = |entry: &mut EnvEntry| {
@@ -274,7 +305,7 @@ fn rename_uses(chunk: &mut IrChunk<EnvEntry, Kind>, from: RegNum, to: RegNum)
 }
 
 
-/// Replaces the write of `from` in `chunk` by `to`
+/// Replaces the write of `from` in `chunk` by `to`.
 fn rename_def(chunk: &mut IrChunk<EnvEntry, Kind>, from: RegNum, to: RegNum)
 {
     let defs: &mut [IrTypedReg<Kind>] = match chunk
@@ -298,8 +329,11 @@ fn rename_def(chunk: &mut IrChunk<EnvEntry, Kind>, from: RegNum, to: RegNum)
         | IrChunk::Frame { .. } => &mut [],
     };
 
-    for def in defs.iter_mut().filter(|def| def.reg == IrReg::R(from.0))
+    for def in defs
     {
-        def.reg = IrReg::R(to.0);
+        if def.reg == IrReg::R(from.0)
+        {
+            def.reg = IrReg::R(to.0);
+        }
     }
 }

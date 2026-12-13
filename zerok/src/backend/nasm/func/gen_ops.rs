@@ -1,6 +1,6 @@
-//! Binary and unary operators on integers and bools
+//! Binary and unary operators on integers and bools.
 //!
-//! x86 instructions have two operands, the IR has three (`R3 = R1 - R2`). So the left operand is
+//! x86 instructions have two operands, the IR has three (`R3 = R1 - R2`). The left operand is
 //! loaded into a work register first, which is the destination register whenever possible:
 //!
 //! ```text
@@ -33,7 +33,7 @@ use std::cmp::Ordering;
 
 impl<'a, A: X86Arch> FuncEmitter<'a, A>
 {
-    /// Emits asm for `reg = lhs op rhs`
+    /// Emits asm for `reg = lhs op rhs`.
     pub(super) fn emit_bin(
         &mut self,
         op: IrOp,
@@ -48,14 +48,17 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             return Ok(());
         };
 
-        // Comparisons result in a bool, but compare their operands with the kind of the operands
+        // A comparison results in a bool, but compares its operands with their own kind
         let kind = match op
         {
             IrOp::Lt | IrOp::Lte | IrOp::Eq | IrOp::Neq | IrOp::Gt | IrOp::Gte =>
             {
                 self.operand_kind(lhs, rhs)?
             }
-            _ => reg.kind,
+            IrOp::Add | IrOp::Sub | IrOp::Mul | IrOp::Div | IrOp::And | IrOp::Or | IrOp::Not =>
+            {
+                reg.kind
+            }
         };
 
         if kind.is_float()
@@ -84,7 +87,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         }
     }
 
-    /// Emits asm for `reg = op arg`: the negation (`Sub`) of an integer or `Not` of a bool
+    /// Emits asm for `reg = op arg`: the negation (`Sub`) of an integer or `Not` of a bool.
     ///
     /// ```text
     /// R2 = -R1                mov     eax, ecx
@@ -92,8 +95,12 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
     /// R2 = !R1                mov     eax, ecx
     ///                         xor     eax, 1
     /// ```
-    pub(super) fn emit_una(&mut self, op: IrOp, arg: &EnvEntry, reg: &IrTypedReg<Kind>)
-    -> Result<()>
+    pub(super) fn emit_una(
+        &mut self,
+        op: IrOp,
+        arg: &EnvEntry,
+        reg: &IrTypedReg<Kind>,
+    ) -> Result<()>
     {
         let Some(dst) = self.dst(reg)?
         else
@@ -117,17 +124,39 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         match op
         {
             IrOp::Sub => self.asm.ins("neg", &[Operand::Gpr(work, width)]),
-            IrOp::Not => self.asm.ins("xor", &[Operand::Gpr(work, width), Operand::Imm(1)]),
-            op => bail!("{op:?} is no unary operator"),
+            IrOp::Not =>
+            {
+                self.asm
+                    .ins("xor", &[Operand::Gpr(work, width), Operand::Imm(1)])
+            }
+            IrOp::Add
+            | IrOp::Mul
+            | IrOp::Div
+            | IrOp::Lt
+            | IrOp::Lte
+            | IrOp::Eq
+            | IrOp::Neq
+            | IrOp::Gt
+            | IrOp::Gte
+            | IrOp::And
+            | IrOp::Or => bail!("{op:?} is no unary operator"),
         };
 
         self.finish(work, dst, kind)
     }
 
-    /// `add`, `sub`, `imul`, `and` and `or`. The lower bits of a product are the same for signed
-    /// and unsigned integers, so `imul` works for both.
-    fn emit_arith(&mut self, op: IrOp, mut lhs: Src, mut rhs: Src, kind: Kind, dst: Dst)
-    -> Result<()>
+    /// Emits `add`, `sub`, `imul`, `and` or `or`.
+    ///
+    /// The lower bits of a product are the same for signed and unsigned integers, so `imul` works
+    /// for both.
+    fn emit_arith(
+        &mut self,
+        op: IrOp,
+        mut lhs: Src,
+        mut rhs: Src,
+        kind: Kind,
+        dst: Dst,
+    ) -> Result<()>
     {
         let width = width_of(kind)?;
         let scratch = scratch::<A>();
@@ -139,7 +168,14 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             IrOp::Mul => ("imul", true),
             IrOp::And => ("and", true),
             IrOp::Or => ("or", true),
-            op => bail!("{op:?} is no arithmetic operator"),
+            IrOp::Div
+            | IrOp::Lt
+            | IrOp::Lte
+            | IrOp::Eq
+            | IrOp::Neq
+            | IrOp::Gt
+            | IrOp::Gte
+            | IrOp::Not => bail!("{op:?} is no arithmetic operator"),
         };
 
         if commutative
@@ -147,7 +183,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             let dst_reg = match dst
             {
                 Dst::Reg(Reg::Gpr(reg)) => Some(reg),
-                _ => None,
+                Dst::Reg(Reg::Xmm(_)) | Dst::Mem(_) => None,
             };
 
             // Loading the left operand into the destination would overwrite the right one, or
@@ -170,7 +206,10 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
                 self.emit_load_into(Reg::Gpr(scratch), rhs, kind)?;
                 Operand::Gpr(scratch, width)
             }
-            None => bail!("{op:?} with the 64 bit immediate {rhs:?} needs a second scratch register"),
+            None =>
+            {
+                bail!("{op:?} with the 64 bit immediate {rhs:?} needs a second scratch register")
+            }
         };
 
         self.emit_load_into(Reg::Gpr(work), lhs, kind)?;
@@ -179,9 +218,11 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         self.finish(work, dst, kind)
     }
 
-    /// The integer division with `idiv`/`div`: the dividend is in `rdx:rax`, the quotient ends
-    /// up in `rax`. The register allocation keeps every value that lives across the division
-    /// out of `rax` and `rdx` (`SysV64::clobbers`), so both are free to use.
+    /// Emits the integer division with `idiv` or `div`.
+    ///
+    /// The dividend is in `rdx:rax`, the quotient ends up in `rax`. The register allocation keeps
+    /// every value that lives across the division out of `rax` and `rdx` (`SysV64::clobbers`), so
+    /// both are free to use.
     ///
     /// ```text
     /// R3: i64 = R1 / R2       mov     rax, rcx
@@ -198,13 +239,13 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         let width = width_of(kind)?;
         let (rax, rdx) = (SysV64Gpr::Rax, SysV64Gpr::Rdx);
 
-        // The divisor is moved to the scratch register if it is an immediate or would be
-        // overwritten by the dividend. That has to happen before the dividend is loaded
+        // `div` takes no immediate, and loading the dividend would overwrite a divisor in rax or
+        // rdx: move the divisor first
         let divisor = match rhs
         {
             Src::Reg(Reg::Gpr(reg)) if reg != rax && reg != rdx => Operand::Gpr(reg, width),
             Src::Mem(mem) => mem.sized(width).into(),
-            rhs =>
+            rhs @ (Src::Reg(_) | Src::Imm(_) | Src::Addr(_)) =>
             {
                 let scratch = scratch::<A>();
                 self.emit_load_into(Reg::Gpr(scratch), rhs, kind)?;
@@ -219,7 +260,8 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
             let extend = match width
             {
                 Width::B64 => "cqo",
-                _ => "cdq",
+                Width::B32 => "cdq",
+                Width::B8 | Width::B16 => bail!("no division of {width:?} values"),
             };
             self.asm.ins(extend, &[]).ins("idiv", &[divisor]);
         }
@@ -234,7 +276,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         self.finish(rax, dst, kind)
     }
 
-    /// Comparisons with `cmp` and `setcc`. The result is a bool (0 or 1 in 32 bit):
+    /// Emits a comparison with `cmp` and `setcc`, the result is a bool (0 or 1 in 32 bit).
     ///
     /// ```text
     /// R3 = R1 < R2            cmp     ecx, edx
@@ -244,18 +286,27 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
     ///                         seta    al              swapped and mirrored, unsigned
     ///                         movzx   eax, al
     /// ```
-    fn emit_compare(&mut self, op: IrOp, mut lhs: Src, mut rhs: Src, kind: Kind, dst: Dst)
-    -> Result<()>
+    fn emit_compare(
+        &mut self,
+        mut op: IrOp,
+        mut lhs: Src,
+        mut rhs: Src,
+        kind: Kind,
+        dst: Dst,
+    ) -> Result<()>
     {
         let width = width_of(kind)?;
         let scratch = scratch::<A>();
-        let mut op = op;
 
-        // Two literals: the result is known now
+        // `cmp` takes no two immediates, but their result is known now
         if let (Src::Imm(lhs), Src::Imm(rhs)) = (&lhs, &rhs)
         {
-            let result = fold_compare(op, *lhs, *rhs, kind, width)?;
-            return self.finish_imm(i64::from(result), dst);
+            let result = Src::Imm(i64::from(fold_compare(op, *lhs, *rhs, kind, width)?));
+            return match dst
+            {
+                Dst::Reg(dst) => self.emit_load_into(dst, result, Kind::Bool),
+                Dst::Mem(mem) => self.emit_store_value(mem, result, Kind::Bool, Kind::Bool),
+            };
         }
 
         // `cmp` takes no immediate on the left
@@ -269,7 +320,7 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         let rhs = match alu_operand(&rhs, width)
         {
             Some(rhs) if !(matches!(lhs, Src::Mem(_)) && matches!(rhs, Operand::Mem(_))) => rhs,
-            _ =>
+            Some(_) | None =>
             {
                 self.emit_load_into(Reg::Gpr(scratch), rhs, kind)?;
                 Operand::Gpr(scratch, width)
@@ -280,7 +331,10 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         {
             Src::Reg(Reg::Gpr(reg)) => Operand::Gpr(reg, width),
             Src::Mem(mem) => mem.sized(width).into(),
-            lhs => bail!("{lhs:?} can not be compared"),
+            lhs @ (Src::Reg(Reg::Xmm(_)) | Src::Imm(_) | Src::Addr(_)) =>
+            {
+                bail!("{lhs:?} can not be compared")
+            }
         };
 
         // The scratch register may hold the right operand, but it is only written after the `cmp`
@@ -289,12 +343,15 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         self.asm
             .ins("cmp", &[lhs, rhs])
             .ins(set_mnemonic(op, kind)?, &[Operand::Gpr(out, Width::B8)])
-            .ins("movzx", &[Operand::Gpr(out, Width::B32), Operand::Gpr(out, Width::B8)]);
+            .ins(
+                "movzx",
+                &[Operand::Gpr(out, Width::B32), Operand::Gpr(out, Width::B8)],
+            );
 
         self.finish(out, dst, Kind::Bool)
     }
 
-    /// Moves the result from the work register `work` into its destination
+    /// Moves the result from the work register `work` into its destination.
     fn finish(&mut self, work: SysV64Gpr, dst: Dst, kind: Kind) -> Result<()>
     {
         match dst
@@ -308,31 +365,28 @@ impl<'a, A: X86Arch> FuncEmitter<'a, A>
         }
     }
 
-    /// Writes the bool `value` into its destination
-    fn finish_imm(&mut self, value: i64, dst: Dst) -> Result<()>
-    {
-        match dst
-        {
-            Dst::Reg(dst) => self.emit_load_into(dst, Src::Imm(value), Kind::Bool),
-            Dst::Mem(mem) => self.emit_store_value(mem, Src::Imm(value), Kind::Bool, Kind::Bool),
-        }
-    }
-
-    /// The kind both operands of a comparison have (the annotator checks that they agree).
-    /// A register knows its kind, a literal alone does not
+    /// Returns the kind both operands of a comparison have.
+    ///
+    /// The annotator checks that they agree. A literal has no kind of its own, so the kind is
+    /// taken from a register operand if there is one.
     fn operand_kind(&self, lhs: &EnvEntry, rhs: &EnvEntry) -> Result<Kind>
     {
-        [lhs, rhs]
-            .into_iter()
-            .find(|entry| matches!(entry, EnvEntry::Register(_)))
-            .or(Some(lhs))
-            .and_then(|entry| entry_kind(entry, &self.kinds))
+        let entry = if !matches!(lhs, EnvEntry::Register(_)) && matches!(rhs, EnvEntry::Register(_))
+        {
+            rhs
+        }
+        else
+        {
+            lhs
+        };
+
+        entry_kind(entry, &self.kinds)
             .with_context(|| format!("the kind of the operands {lhs:?} and {rhs:?} is unknown"))
     }
 }
 
 
-/// The general purpose scratch register
+/// Returns the general purpose scratch register.
 fn scratch<A: X86Arch>() -> SysV64Gpr
 {
     match scratch_reg::<A>(Kind::I64)
@@ -343,35 +397,40 @@ fn scratch<A: X86Arch>() -> SysV64Gpr
 }
 
 
-/// The register to compute a result in: the destination if it is a register, that is not the
-/// right operand `rhs` (unless the left one is the same register: `x - x`). The scratch
-/// register otherwise.
+/// Returns the register to compute a result in.
+///
+/// That is the destination if it is a general purpose register and not the right operand `rhs`
+/// (unless the left one is the same register: `x - x`), otherwise the scratch register.
 fn work_reg<A: X86Arch>(dst: &Dst, operands: Option<(&Src, &Src)>) -> SysV64Gpr
 {
-    match (dst, operands)
+    let Dst::Reg(Reg::Gpr(reg)) = *dst
+    else
     {
-        (Dst::Reg(Reg::Gpr(reg)), None) => *reg,
-        (Dst::Reg(Reg::Gpr(reg)), Some((lhs, rhs))) if !is_gpr(rhs, *reg) || is_gpr(lhs, *reg) =>
-        {
-            *reg
-        }
-        _ => scratch::<A>(),
+        return scratch::<A>();
+    };
+
+    match operands
+    {
+        Some((lhs, rhs)) if is_gpr(rhs, reg) && !is_gpr(lhs, reg) => scratch::<A>(),
+        Some(_) | None => reg,
     }
 }
 
 
-/// Whether `src` is the general purpose register `reg`
+/// Returns whether `src` is the general purpose register `reg`.
 fn is_gpr(src: &Src, reg: SysV64Gpr) -> bool
 {
     matches!(src, Src::Reg(Reg::Gpr(src)) if *src == reg)
 }
 
 
-/// `src` as the second operand of an ALU instruction (`add`, `cmp`, ...): a register, memory or a
-/// 32 bit immediate. `None` for a 64 bit immediate and everything else.
+/// Returns `src` as the second operand of an ALU instruction (`add`, `cmp`, ...).
+///
+/// That is a register, memory or a 32 bit immediate, `None` for a 64 bit immediate and
+/// everything else.
 ///
 /// Literals are stored as their bits, so at 32 bit they are reinterpreted as `i32`: the
-/// instruction only looks at the lower half anyway (`add eax, -1` instead of `add eax, 4294967295`)
+/// instruction only looks at the lower half anyway (`add eax, -1` instead of `add eax, 4294967295`).
 fn alu_operand(src: &Src, width: Width) -> Option<Operand>
 {
     match src
@@ -385,7 +444,9 @@ fn alu_operand(src: &Src, width: Width) -> Option<Operand>
 }
 
 
-/// `setcc` for a comparison of values of `kind`. Bools and chars are compared unsigned
+/// Returns the `setcc` mnemonic for a comparison of values of `kind`.
+///
+/// Bools and chars are compared unsigned.
 fn set_mnemonic(op: IrOp, kind: Kind) -> Result<&'static str>
 {
     let signed = kind.is_signed();
@@ -402,12 +463,15 @@ fn set_mnemonic(op: IrOp, kind: Kind) -> Result<&'static str>
         IrOp::Lte => "setbe",
         IrOp::Gt => "seta",
         IrOp::Gte => "setae",
-        op => bail!("{op:?} is no comparison"),
+        IrOp::Add | IrOp::Sub | IrOp::Mul | IrOp::Div | IrOp::And | IrOp::Or | IrOp::Not =>
+        {
+            bail!("{op:?} is no comparison")
+        }
     })
 }
 
 
-/// The comparison with swapped operands: `a < b` is `b > a`
+/// Returns the comparison with swapped operands: `a < b` is `b > a`.
 fn mirror(op: IrOp) -> Result<IrOp>
 {
     Ok(match op
@@ -417,12 +481,15 @@ fn mirror(op: IrOp) -> Result<IrOp>
         IrOp::Gt => IrOp::Lt,
         IrOp::Gte => IrOp::Lte,
         IrOp::Eq | IrOp::Neq => op,
-        op => bail!("{op:?} is no comparison"),
+        IrOp::Add | IrOp::Sub | IrOp::Mul | IrOp::Div | IrOp::And | IrOp::Or | IrOp::Not =>
+        {
+            bail!("{op:?} is no comparison")
+        }
     })
 }
 
 
-/// Compares two literals of `kind` like the machine would
+/// Compares two literals of `kind` like the machine would.
 fn fold_compare(op: IrOp, lhs: i64, rhs: i64, kind: Kind, width: Width) -> Result<bool>
 {
     let value = |imm: i64| -> i128 {
@@ -430,8 +497,8 @@ fn fold_compare(op: IrOp, lhs: i64, rhs: i64, kind: Kind, width: Width) -> Resul
         {
             (Width::B64, true) => i128::from(imm),
             (Width::B64, false) => i128::from(imm as u64),
-            (_, true) => i128::from(imm as i32),
-            (_, false) => i128::from(imm as u32),
+            (Width::B8 | Width::B16 | Width::B32, true) => i128::from(imm as i32),
+            (Width::B8 | Width::B16 | Width::B32, false) => i128::from(imm as u32),
         }
     };
 
@@ -445,7 +512,10 @@ fn fold_compare(op: IrOp, lhs: i64, rhs: i64, kind: Kind, width: Width) -> Resul
         IrOp::Lte => ord != Ordering::Greater,
         IrOp::Gt => ord == Ordering::Greater,
         IrOp::Gte => ord != Ordering::Less,
-        op => bail!("{op:?} is no comparison"),
+        IrOp::Add | IrOp::Sub | IrOp::Mul | IrOp::Div | IrOp::And | IrOp::Or | IrOp::Not =>
+        {
+            bail!("{op:?} is no comparison")
+        }
     })
 }
 
